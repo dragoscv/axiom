@@ -11,10 +11,23 @@ gives you full language support for **`.axm` plans**.
 
 ### Gate status in the status bar
 
-- **`AXIOM ok` / `AXIOM warn` / `AXIOM fail`** for the open workspace, from `axiom setup doctor --json`
-  (falls back to `axiom doctor --json` on 2.x). Refreshed on startup, every 10 minutes and on demand;
-  the tooltip lists the failing and warning check ids; warning / error theme colours.
+- **`AXIOM ok` / `AXIOM warn` / `AXIOM fail`**, one item **per workspace folder**, from
+  `axiom setup doctor --json` (falls back to `axiom doctor --json` on 2.x). The tooltip lists the
+  failing and warning check ids; warning / error theme colours; a screen-reader label carries the
+  level and the problem ids.
+- In a folder with **no `.axiom`** the item stays **neutral** ("AXIOM not set up") — opening a
+  random folder never paints a red status about missing hook files.
+- State is refreshed **by a file watcher** over `.axiom` / hook files (and on demand, and on trust or
+  folder changes) — no polling timer.
 - Click it to open the full doctor report.
+
+### Decisions view
+
+The **AXIOM Decisions** view (Explorer) lists one row per judged write from
+`<root>/.axiom/decisions.jsonl` and the rotated months under `.axiom/decisions/<YYYY-MM>.jsonl`,
+newest first, each showing the deciding rule id or error code, the tool and the time. Click a row to
+print the full record in the **AXIOM** output channel. With no `.axiom` the view shows a single
+neutral "not set up" row.
 
 ### Commands (Command Palette → "AXIOM")
 
@@ -24,6 +37,10 @@ gives you full language support for **`.axm` plans**.
 | **AXIOM: Init** | `axiom init --root <workspace>` after a confirmation dialog |
 | **AXIOM: Stats** | `axiom stats --json` → output channel |
 | **AXIOM: Explain last decision** | `axiom explain last --root <workspace>` (needs axiom ≥ 3.0) |
+| **AXIOM: Doctor (quick)** | `axiom setup doctor --root <workspace>` → human report in the channel |
+| **AXIOM: Undo a session** | list `axiom journal sessions`, then `axiom journal undo --session <id>` (with a dry-run preview) |
+| **AXIOM: Open decisions view** | focus the **AXIOM Decisions** view |
+| **AXIOM: Refresh decisions** | re-read the decision journal (also a view-title button) |
 | **AXIOM: Refresh gate status** | re-runs the doctor for the status bar |
 
 ### `.axm` language support
@@ -32,7 +49,9 @@ gives you full language support for **`.axm` plans**.
 - **Completion** for keywords, predicate ids after `using`, capabilities, `mode` / `op` / `profile` values
 - **Hover** documentation for keywords and predicates
 - **Outline** (document symbols) for plans, files and checks
-- **Format Document** — idempotent, only on a clean parse
+- **Format Document** — idempotent, only on a clean parse; a file that carries comments is left
+  untouched (the canonical formatter has no comment support, so the edit is refused rather than
+  silently deleting them)
 - **Semantic highlighting** on top of a TextMate grammar (heredocs, digests, `patch` sources, embedded JSON in `check` / `meta` blocks)
 
 ```axm
@@ -94,7 +113,9 @@ MIT licensed.
 ```sh
 pnpm build                              # builds @codai/axiom-axm (parser + LSP)
 pnpm --filter axiom-axm run build       # this package
-pnpm --filter axiom-axm run test        # status-bar mapping, CLI resolution, grammar coverage
+pnpm --filter axiom-axm run test        # status-bar mapping, CLI resolution, grammar coverage,
+                                        # decision-journal + undo parsing, comment guard, and an
+                                        # extension-host smoke test (activate against a stub host)
 pnpm --filter axiom-axm run package     # → <repo>/.copilot-tmp/axiom-axm-<version>.vsix
 ```
 
