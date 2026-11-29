@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Startup script of an ephemeral AXIOM visual/a11y VM (launched by scripts/visual-cloud/run.mjs).
-# Boots from brivio's image family `brivio-e2e-runner` (Node, Playwright OS deps, gcloud).
+# Boots from the dedicated image family `axiom-visual-runner` (Node, gcloud, Playwright browsers).
 #
 # Contract — everything under gs://<bucket>/axiom/runs/<id>/:
 #   in:  config.env (BASE_URL, PW_VERSION, AXE_VERSION, SERVE_VERSION, VSIX_NAME),
@@ -63,10 +63,14 @@ if gcloud storage cp -q "$RUN/site.tgz" /tmp/site.tgz 2>/dev/null; then
   phase served
 fi
 
-export PLAYWRIGHT_BROWSERS_PATH=/opt/axiom-visual/browsers CI=1
+# The browsers are BAKED at /opt/ms-playwright (bake-image.sh, world-readable) and work because
+# the baked revision is the PW_VERSION the runner pins. The install below is idempotent: it
+# downloads only when that exact revision is missing (stale image), and the OS deps are baked
+# too, so it drops --with-deps and stays a fallback rather than the normal path.
+export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright CI=1
 npm init -y >/dev/null
 npm install --no-audit --no-fund --loglevel=error "playwright@${PW_VERSION}" "@axe-core/playwright@${AXE_VERSION}" || exit 1
-npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || { tail -30 /tmp/pw-install.log; exit 1; }
+npx playwright install chromium >/tmp/pw-install.log 2>&1 || { tail -30 /tmp/pw-install.log; exit 1; }
 npx playwright --version
 phase install
 

@@ -55,7 +55,6 @@ const LEGACY_ALLOW = new Map([
   ["packages/mcp/src/opencode-plugin.test.ts", { message: 5 }],
   ["packages/mcp/src/roots.test.ts", { skipIf: 1 }],
   ["packages/mcp/src/snapshot.test.ts", { skipIf: 1 }],
-  ["packages/plan/src/compile.test.ts", { message: 1 }],
 ]);
 const BLOCK_START =
   /\b(?:it|test)(?:\.(?:only|each\([^)]*\)|concurrent|sequential))?\s*\(\s*(["'`])((?:(?!\1).)*)\1\s*,/g;

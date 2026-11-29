@@ -11,7 +11,8 @@
   OS/browser deps are baked.
 
   Versions are read from the repo, never typed here:
-    node        <- .github actions setup-workspace action
+    node        <- the major in .github/workflows/ci.yml (`node-version:`), resolved
+                   to the newest patch on nodejs.org (-NodeVersion overrides)
     pnpm        <- package.json packageManager
     playwright  <- scripts/visual-cloud/run.mjs PW_VERSION
     code-server <- -CodeServerVersion (no repo pin yet; latest stable)
@@ -29,19 +30,46 @@ param(
   [string]$Zone = 'europe-central2-a',
   [string]$Family = 'axiom-visual-runner',
   [string]$CodeServerVersion = '4.101.2',
-  [string]$Machine = 'n2d-standard-8'
+  [string]$Machine = 'n2d-standard-8',
+  [string]$NodeVersion = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\..\.."
 $tmp = Join-Path $root '.copilot-tmp\visual-cloud'
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
+# The bake fetches Node from nodejs.org, so it needs an exact patch, while the
+# repo pins only a major (`node-version: 24` in the workflows, `engines.node`).
+# Read the major from the repo, then resolve it the way `actions/setup-node`
+# would: the newest stable patch of that line. -NodeVersion skips the lookup.
+function Resolve-NodeVersion {
+  param([string]$Root)
+  $major = ''
+  $ci = Join-Path $Root '.github\workflows\ci.yml'
+  if (Test-Path $ci) {
+    $m = [regex]::Match((Get-Content $ci -Raw), '(?m)^\s*node-version:\s*(\d+)\s*$')
+    if ($m.Success) { $major = $m.Groups[1].Value }
+  }
+  if (-not $major) {
+    $engines = "$((Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).engines.node)"
+    $m = [regex]::Match($engines, '(\d+)')
+    if ($m.Success) { $major = $m.Groups[1].Value }
+  }
+  if (-not $major) {
+    throw 'node version discovery failed: no `node-version:` in .github/workflows/ci.yml and no engines.node'
+  }
+  $index = Invoke-RestMethod 'https://nodejs.org/dist/index.json' -TimeoutSec 60
+  $pick = $index |
+    Where-Object { $_.version -like "v$major.*" -and $_.version -notmatch '-' } |
+    Select-Object -First 1
+  if (-not $pick) { throw "node $major not found on nodejs.org/dist/index.json" }
+  return $pick.version.TrimStart('v')
+}
+
 # Discover versions from the repo (never typed twice).
 $pkg = Get-Content "$root\package.json" -Raw | ConvertFrom-Json
 $pnpm = ($pkg.packageManager -split '@')[1]
-$node = [regex]::Match(
-  (Get-Content "$root\.github\actions\setup-workspace\action.yml" -Raw),
-  'node-version:\s*([\d.]+)').Groups[1].Value
+$node = if ($NodeVersion) { $NodeVersion } else { Resolve-NodeVersion -Root $root }
 $pw = [regex]::Match(
   (Get-Content "$root\scripts\visual-cloud\run.mjs" -Raw),
   'PW_VERSION\s*=\s*"([\d.]+)"').Groups[1].Value

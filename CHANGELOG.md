@@ -20,6 +20,32 @@ release notes with the full asset list (binaries, `SHA256SUMS`, `.vsix`) live on
 | `@codai/axiom-emitters-web` | [packages/emitters-web/CHANGELOG.md](packages/emitters-web/CHANGELOG.md) | Optional `template` emitter `web@2.0.0` |
 | `@codai/axiom-mcp` | [packages/mcp/CHANGELOG.md](packages/mcp/CHANGELOG.md) | The published bin: MCP server, CLI, hook mode |
 
+## 4.0.0 — reality check #2
+
+Breaking release after the 2026-11-11 reality check #2
+([report](docs/research/2026-11-11-reality-check-2.md), decisions D-47…D-57). Upgrade notes:
+[MIGRATION.md](MIGRATION.md#from-3x-to-40). Per-package details: `packages/*/CHANGELOG.md`.
+
+- **Security:** the 19 P0 reproduced on the published 3.0.0 are fixed — an `axiom.json` with no
+  `gate` key turned the gate off, AXIOM's own files and wiring were unprotected, the daemon could
+  be forged, a caller-chosen profile replaced the repository policy, a home-directory delete was
+  allowed, crash recovery lost pre-images, containment was not re-checked at commit, and a lock
+  could be taken from a live holder.
+- **Policy:** one resolver behind every consumer, with the repository policy as a **floor** that a
+  plan or a caller can only tighten; legacy profile files keep working with one deprecation
+  warning per run.
+- **CLI:** one error envelope (`code`, `message`, `details.hint`), per-verb help, and
+  `try`, `explain`, `licenses`, `demo incidents`,
+  `journal sessions|undo last|verify --decisions|rotate`, `allow-once`,
+  `setup off|on|remove`, `setup init --user|--preset`, `setup pin-policy`, `setup suggest`.
+- **Undo and journal:** session undo on by default (tree deletes are snapshotted), a verifiable
+  decision journal, governed overrides.
+- **Release engineering:** 23 repo guards (doc-test, SPDX third-party notices, generated
+  freshness, major pins, cold start, gate latency), CodeQL and Node security workflows, golden
+  digests across ubuntu/windows/macos, mutation testing.
+- **Also:** docs-site redesign (WCAG 2.2 AA), the VS Code "AXIOM" extension, and a cloud visual +
+  axe runner for the site and the extension.
+
 ## 3.0.0 (2026-10-19) — reality check + redesign
 
 Breaking release after the 2026-10-19 reality check
