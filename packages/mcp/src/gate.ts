@@ -114,7 +114,7 @@ import {
 } from "./session-guard.js";
 import { findTrailingOverride } from "./shell-lex.js";
 import { extractShellWriteTargets, type GateTarget } from "./shell-targets.js";
-import { captureOutsideUndo, captureUndo } from "./undo.js";
+import { captureOutsideUndo, captureTreeUndo, captureUndo } from "./undo.js";
 
 export * from "./gate-format.js";
 export * from "./gate-payload.js";
@@ -1331,6 +1331,24 @@ export async function runGate(
           tool: payload.toolName,
           targets: sessionTargets,
         });
+        // S-1418: an allowed RECURSIVE delete (or a whole-tree git verb) snapshots the tree it is
+        // about to remove. Bounded: over `maxFiles` / `maxBytes` the rest is recorded, not captured,
+        // and `undoSession` reports it as skipped instead of silently restoring nothing.
+        const treeDirs = (groups.get(rootReal) ?? [])
+          .filter(
+            (r) =>
+              r.target.op === "delete" &&
+              (r.target.recursive === true || r.target.wholeTree === true),
+          )
+          .map((r) => r.relPath);
+        if (treeDirs.length > 0) {
+          await captureTreeUndo(rootReal, {
+            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+            agentId,
+            tool: payload.toolName,
+            relDirs: treeDirs,
+          });
+        }
       }
       if (profile.sessions !== undefined) {
         await recordSessionWrite({

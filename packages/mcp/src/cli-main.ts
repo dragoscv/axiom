@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { apply, readHistory, rollback, verifyChain } from "@codai/axiom-apply";
@@ -936,14 +937,22 @@ export async function cmdInit(argv: string[]): Promise<number> {
     managed: { type: "boolean" },
     out: { type: "string" },
     preset: { type: "string" },
+    user: { type: "boolean" },
     "dry-run": { type: "boolean" },
     json: { type: "boolean" },
   });
   const { runInit, isHarnessArg, HARNESSES, isPreset } = await import("./ops-lazy.js");
   const harness = values.harness ?? "auto";
   if (!isHarnessArg(harness)) throw new UsageError(`--harness must be auto|${HARNESSES.join("|")}`);
-  const rootReal = await localRoot(values.root);
-  const initOpts: Parameters<typeof runInit>[0] = { root: rootReal, harness };
+  if (values.user === true && values.root !== undefined) {
+    throw new UsageError("--user wires the home directory: it cannot be combined with --root");
+  }
+  const rootReal = values.user === true ? homedir() : await localRoot(values.root);
+  const initOpts: Parameters<typeof runInit>[0] = {
+    root: rootReal,
+    harness,
+    ...(values.user === true ? { user: true } : {}),
+  };
   if (values.preset !== undefined) {
     if (!isPreset(values.preset)) {
       throw new UsageError("--preset must be starter|strict|shared-clone");

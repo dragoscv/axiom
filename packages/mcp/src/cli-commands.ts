@@ -666,7 +666,7 @@ export const COMMANDS: readonly CommandDef[] = [
     usage:
       `axiom setup init [--root <dir>] [--harness ${HARNESSES}] [--daemon]\n` +
       "                 [--profile-name <name>] [--preset starter|strict|shared-clone]\n" +
-      "                 [--force] [--upgrade] [--managed --out <dir>] [--json]",
+      "                 [--user] [--force] [--upgrade] [--managed --out <dir>] [--json]",
     options: [
       rootCwd,
       {
@@ -697,6 +697,11 @@ export const COMMANDS: readonly CommandDef[] = [
       },
       { name: "force", type: "boolean", description: "overwrite existing files" },
       {
+        name: "user",
+        type: "boolean",
+        description: "wire the home directory: every repository under it is gated",
+      },
+      {
         name: "upgrade",
         type: "boolean",
         description: "bring an existing wiring up to date without --force",
@@ -717,6 +722,7 @@ export const COMMANDS: readonly CommandDef[] = [
     examples: [
       "axiom setup init",
       "axiom setup init --dry-run",
+      "axiom setup init --user",
       "axiom setup init --preset starter",
       "axiom setup init --harness claude --profile-name web --json",
     ],

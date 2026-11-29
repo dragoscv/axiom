@@ -97,6 +97,8 @@ export interface InitOptions {
    * Never creates a file that is not there; never removes a user key.
    */
   upgrade?: boolean;
+  /** S-1420: user-level install - `root` is the home directory, so no repo profile is written. */
+  user?: boolean;
   /** S-1417: the starting posture written into the gate profile (`starter` / `strict` / `shared-clone`). */
   preset?: Preset;
   /** S-1207: write the managed/enterprise policy layers into `out` (never system paths). */
@@ -170,6 +172,55 @@ export const HOOK_OWNED_FILES = [
 
 /** Files `init` merges the AXIOM MCP server entry into. */
 export const MCP_MERGE_FILES = [INIT_FILES.mcp, INIT_FILES.cursorMcp, INIT_FILES.junieMcp] as const;
+
+/** The end-user skill `setup init --user` drops into a Claude-format home (S-1420). */
+export const USER_SKILL = ".claude/skills/axiom/SKILL.md";
+
+export const USER_SKILL_MD = [
+  "---",
+  "name: axiom",
+  "description: Drive the AXIOM write gate - wire a repository, read a decision, undo a session.",
+  "---",
+  "",
+  "# AXIOM",
+  "",
+  "AXIOM is a write gate: it judges the tool calls an agent makes and can refuse one. A refusal",
+  "carries `code`, `message` and, when there is one, `details.hint` - branch on `code`.",
+  "",
+  "## Wire a repository",
+  "",
+  "```sh",
+  "axiom setup init                      # hooks + MCP + policy in the current repository",
+  "axiom setup init --preset starter|strict|shared-clone",
+  "axiom setup init --user               # wire every repository under this home",
+  "axiom setup doctor                    # is this machine + root wired correctly?",
+  "```",
+  "",
+  "## Read a decision",
+  "",
+  "```sh",
+  'axiom explain "<command or path>"     # why the gate decided what it did',
+  "axiom explain -1                      # the most recent decision",
+  "axiom try                             # judge canned calls with this repo's policy",
+  "axiom setup stats                     # decisions, latency per harness, silent-gate alarms",
+  "```",
+  "",
+  "## Undo",
+  "",
+  "```sh",
+  "axiom journal sessions                # one row per (agent, session), oldest first",
+  "axiom journal undo last               # restore every file the last session wrote",
+  "```",
+  "",
+  "## Turn it off",
+  "",
+  "```sh",
+  "axiom setup off     # stop the gate running (the policy and the journal stay)",
+  "axiom setup on      # put it back",
+  "axiom setup remove  # take the hooks, the MCP entry and the policy out",
+  "```",
+  "",
+].join("\n");
 
 /** Lines that ignore the `.axiom` directory itself — negations below it can never apply. */
 const AXIOM_DIR_IGNORES = new Set([".axiom", ".axiom/", "/.axiom", "/.axiom/"]);
@@ -704,6 +755,9 @@ export const GATE_PROFILE = {
   maxBytes: 262144,
   steer: "hint",
   record: true,
+  // S-1418: undo is on for an initialised repository - every allowed write keeps a pre-image, and
+  // an allowed recursive delete snapshots the tree it is about to remove (bounded).
+  undo: true,
   // 3.0 (D-44): safe by default — the house command pack, and the four irreversible git
   // operations stay denied in every mode and cannot be overridden.
   mode: "enforce",
@@ -1580,15 +1634,26 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       `opencode: ${INIT_FILES.opencodePlugin} runs \`axiom gate --format claude\` before every tool and throws on deny (15 s timeout = deny); add "axiom" under "mcp" in opencode.json by hand`,
     );
   }
-  await w.owned(`.axiom/profiles/${profile}.json`, json(repoProfile(profile)));
+  if (opts.user === true) {
+    // Machine-wide install: the wiring and the policy live under this home, so there is no repo
+    // profile to write and no .gitignore to touch. An end-user skill drives setup/explain/undo.
+    await w.owned(USER_SKILL, USER_SKILL_MD);
+    notes.push(
+      "user-level: AXIOM gates every repository under this home; the policy is ~/.axiom/gate-profile.json",
+    );
+  } else {
+    await w.owned(`.axiom/profiles/${profile}.json`, json(repoProfile(profile)));
+  }
   await w.owned(INIT_FILES.gateProfile, json(presetGateProfile(opts.preset)));
-  await w.appendLines(INIT_FILES.gitignore, GITIGNORE_LINES);
-  if (await gitignoreHidesPolicy(root)) {
+  if (opts.user !== true) {
+    await w.appendLines(INIT_FILES.gitignore, GITIGNORE_LINES);
+  }
+  if (opts.user !== true && (await gitignoreHidesPolicy(root))) {
     notes.push(
       ".gitignore also ignores the whole .axiom/ directory (`.axiom/` or `/.axiom`): git cannot re-include files under an ignored directory, so .axiom/profiles/ and .axiom/gate-profile.json stay untracked — remove that line (`.axiom/*` keeps the state ignored)",
     );
   }
-  if (!(await exists(root, ".git")))
+  if (opts.user !== true && !(await exists(root, ".git")))
     notes.push("no .git here: root discovery in the gate uses cwd");
   if (daemon) {
     notes.push(

@@ -843,7 +843,7 @@ wire a repo: MCP entry, hooks, profiles, .gitignore (idempotent).
 ```
 axiom setup init [--root <dir>] [--harness auto|copilot|claude|codex|vscode|cursor|windsurf|gemini|junie|cline|kiro|opencode] [--daemon]
                  [--profile-name <name>] [--preset starter|strict|shared-clone]
-                 [--force] [--upgrade] [--managed --out <dir>] [--json]
+                 [--user] [--force] [--upgrade] [--managed --out <dir>] [--json]
 ```
 
 Old verb (hidden alias until 4.0): `axiom init`.
@@ -856,6 +856,7 @@ Old verb (hidden alias until 4.0): `axiom init`.
 | `--profile-name <name>` | `directory name` | name of .axiom/profiles/<name>.json |
 | `--preset starter\|strict\|shared-clone` | `shared-clone` | starting posture: core only, or core + shared-clone, or everything |
 | `--force` | - | overwrite existing files |
+| `--user` | - | wire the home directory: every repository under it is gated |
 | `--upgrade` | - | bring an existing wiring up to date without --force |
 | `--managed` | - | write enterprise policy files into --out instead |
 | `--out <dir>` | - | output directory for --managed |
@@ -865,6 +866,7 @@ Old verb (hidden alias until 4.0): `axiom init`.
 ```sh
 axiom setup init
 axiom setup init --dry-run
+axiom setup init --user
 axiom setup init --preset starter
 axiom setup init --harness claude --profile-name web --json
 ```
