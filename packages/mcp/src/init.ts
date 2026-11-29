@@ -10,7 +10,7 @@
  * AXIOM can act on (Claude Code, Codex, VS Code/Copilot) also gets the post-write check (S-1205).
  */
 import { execFile } from "node:child_process";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { request } from "node:http";
 import * as path from "node:path";
 import { resolveContained, unifiedDiff, writeAtomic } from "@codai/axiom-apply";
@@ -143,6 +143,31 @@ export const GITIGNORE_LINES = [
   "!.axiom/axiom.json",
   "!.axiom/mcp-pins.json",
 ];
+
+/**
+ * Harness files `init` MERGES a gate entry into. `setup off` strips that entry back out and
+ * leaves the rest of the file exactly as it was (`unwire`).
+ */
+export const HOOK_MERGE_FILES = [
+  INIT_FILES.copilotHook,
+  INIT_FILES.claudeSettings,
+  INIT_FILES.cursorHooks,
+  INIT_FILES.devinHooks,
+  INIT_FILES.windsurfHooks,
+  INIT_FILES.codexHooks,
+  INIT_FILES.geminiSettings,
+] as const;
+
+/** Harness files `init` OWNS outright: they exist only to run AXIOM's gate. */
+export const HOOK_OWNED_FILES = [
+  INIT_FILES.clineHook,
+  INIT_FILES.clineHookPs1,
+  INIT_FILES.kiroHook,
+  INIT_FILES.opencodePlugin,
+] as const;
+
+/** Files `init` merges the AXIOM MCP server entry into. */
+export const MCP_MERGE_FILES = [INIT_FILES.mcp, INIT_FILES.cursorMcp, INIT_FILES.junieMcp] as const;
 
 /** Lines that ignore the `.axiom` directory itself — negations below it can never apply. */
 const AXIOM_DIR_IGNORES = new Set([".axiom", ".axiom/", "/.axiom", "/.axiom/"]);
@@ -1048,6 +1073,23 @@ class Writer {
     this.record(rel, "updated", r.reasons.join("; "));
   }
 
+  /** `setup off|remove`: delete a file `init` owns outright; absent → `skipped (absent)`. */
+  async removeOwned(rel: string): Promise<void> {
+    const { abs } = await resolveContained(this.root, rel);
+    const current = await readOrUndefined(abs);
+    if (current === undefined) {
+      this.record(rel, "skipped", "absent");
+      return;
+    }
+    if (this.dry) {
+      this.planned.push({ path: rel, before: current, after: "" });
+      this.record(rel, "updated", "would remove");
+      return;
+    }
+    await rm(abs, { force: true });
+    this.record(rel, "updated", "removed");
+  }
+
   async appendLines(rel: string, lines: readonly string[]): Promise<void> {
     await resolveContained(this.root, rel);
     const current = await readOrUndefined(path.join(this.root, rel));
@@ -1067,6 +1109,109 @@ class Writer {
     await this.write(rel, `${prefix}${missing.join(eol)}${eol}`);
     this.record(rel, current === undefined ? "created" : "updated");
   }
+}
+
+/** An object that exists only to carry a gate command (`{type:"command",command:"axiom gate ..."}`). */
+function isGateLeaf(v: unknown): boolean {
+  if (!isRecord(v)) return false;
+  const vals = Object.values(v);
+  if (!vals.some((x) => typeof x === "string")) return false;
+  if (vals.some((x) => isRecord(x) || Array.isArray(x))) return false;
+  return gateCommandsOf(v).length > 0;
+}
+
+/** Remove every gate-command entry, and the containers it emptied, from a hook document. */
+function stripGate(node: unknown): { value: unknown; removed: number } {
+  if (Array.isArray(node)) {
+    const out: unknown[] = [];
+    let removed = 0;
+    for (const item of node) {
+      if (isGateLeaf(item)) {
+        removed++;
+        continue;
+      }
+      const r = stripGate(item);
+      removed += r.removed;
+      // A container that existed only to hold the gate entry (`{}`, or a matcher left without its
+      // `hooks` array) goes too; anything that still holds a command or an object stays.
+      if (
+        r.removed > 0 &&
+        isRecord(r.value) &&
+        !Object.values(r.value).some((x) => isRecord(x) || Array.isArray(x))
+      ) {
+        continue;
+      }
+      out.push(r.value);
+    }
+    return { value: out, removed };
+  }
+  if (isRecord(node)) {
+    const out: Record<string, unknown> = {};
+    let removed = 0;
+    for (const [k, v] of Object.entries(node)) {
+      const r = stripGate(v);
+      removed += r.removed;
+      // A key whose value became an empty array (`hooks: []`) or an empty object is gone too.
+      if (
+        r.removed > 0 &&
+        ((Array.isArray(r.value) && r.value.length === 0) ||
+          (isRecord(r.value) && Object.keys(r.value).length === 0))
+      ) {
+        continue;
+      }
+      out[k] = r.value;
+    }
+    return { value: out, removed };
+  }
+  return { value: node, removed: 0 };
+}
+
+/** `Writer.upgradeJson` edit: strip the gate entries, reporting how many went. */
+export function stripHookEntries(doc: Record<string, unknown>): string[] {
+  const r = stripGate(doc);
+  if (r.removed === 0) return [];
+  for (const k of Object.keys(doc)) delete doc[k];
+  Object.assign(doc, r.value as Record<string, unknown>);
+  return [`removed ${r.removed} axiom hook entry(ies)`];
+}
+
+/** `Writer.upgradeJson` edit: strip the AXIOM MCP server entry from `servers` / `mcpServers`. */
+export function stripAxiomMcp(doc: Record<string, unknown>): string[] {
+  const reasons: string[] = [];
+  for (const key of ["servers", "mcpServers"]) {
+    const child = doc[key];
+    if (isRecord(child) && "axiom" in child) {
+      delete child.axiom;
+      reasons.push(`${key}.axiom`);
+    }
+  }
+  return reasons;
+}
+
+export interface UnwireResult {
+  files: InitFileResult[];
+  diff?: string;
+}
+
+/**
+ * `setup off` / `setup remove`: take the gate back OUT of a repository without touching anything
+ * AXIOM did not write. `off` strips only the hook entries (the gate stops running); `remove`
+ * additionally strips the MCP server entry and the two policy files. The journal, the CAS and the
+ * undo logs are never touched. With `dryRun` nothing is written and the diff is returned instead.
+ */
+export async function unwire(
+  root: string,
+  opts: { dryRun?: boolean; mcp?: boolean; policy?: boolean } = {},
+): Promise<UnwireResult> {
+  const w = new Writer(root, false, opts.dryRun ?? false);
+  for (const rel of HOOK_MERGE_FILES) await w.upgradeJson(rel, stripHookEntries);
+  for (const rel of HOOK_OWNED_FILES) await w.removeOwned(rel);
+  if (opts.mcp === true) for (const rel of MCP_MERGE_FILES) await w.upgradeJson(rel, stripAxiomMcp);
+  if (opts.policy === true) {
+    await w.removeOwned(INIT_FILES.gateProfile);
+    await w.removeOwned(".axiom/axiom.json");
+  }
+  return opts.dryRun === true ? { files: w.files, diff: w.diff() } : { files: w.files };
 }
 
 type Merge = "present" | "added" | "replaced";

@@ -130,6 +130,9 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom setup stats` | `stats` | gate decisions, latency per harness, silent-gate alarms |
 | `axiom setup migrate` | `migrate` | old policy files -> .axiom/axiom.json, or an AXIOM 1.x manifest -> Plan |
 | `axiom setup import-guard` | `import-guard` | PowerShell guard pattern tables -> gate profile commands JSON |
+| `axiom setup off` | - | stop the gate running here: strip the AXIOM hook entries (the policy stays) |
+| `axiom setup on` | - | re-wire a repository turned off (idempotent; the same as setup init --upgrade) |
+| `axiom setup remove` | - | take AXIOM out: hooks, the MCP entry and the policy files (the state stays) |
 | `axiom explain` | - | why the gate decided what it did: rule, profile, paths, and how to fix it |
 | `axiom journal replay` | - | re-judge one session's recorded decisions with the current profile (read-only) |
 | `axiom journal sessions` | - | undo sessions of a root: one row per (agent, session), oldest first |
@@ -1060,6 +1063,71 @@ profile's `commands.deny` rules (2.6.0); constructs JavaScript cannot express ar
 stderr and skipped. Prints `{ commands, skipped[] }`, or with `-o` writes `{ commands }` to the
 file. Cutover procedure (parity test + one week of shadow mode):
 [command-rules.md](../guides/command-rules.md).
+<!-- /notes -->
+
+### `axiom setup off`
+
+stop the gate running here: strip the AXIOM hook entries (the policy stays).
+
+```
+axiom setup off [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup off --dry-run
+axiom setup off
+```
+
+<!-- notes:setup off -->
+<!-- /notes -->
+
+### `axiom setup on`
+
+re-wire a repository turned off (idempotent; the same as setup init --upgrade).
+
+```
+axiom setup on [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup on
+```
+
+<!-- notes:setup on -->
+<!-- /notes -->
+
+### `axiom setup remove`
+
+take AXIOM out: hooks, the MCP entry and the policy files (the state stays).
+
+```
+axiom setup remove [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup remove --dry-run
+axiom setup remove
+```
+
+<!-- notes:setup remove -->
 <!-- /notes -->
 
 ## `explain`

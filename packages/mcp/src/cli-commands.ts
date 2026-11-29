@@ -36,6 +36,9 @@ import {
   cmdRollback,
   cmdSchema,
   cmdServe,
+  cmdSetupOff,
+  cmdSetupOn,
+  cmdSetupRemove,
   cmdSign,
   cmdSnapshot,
   cmdSnapshotDiff,
@@ -834,6 +837,42 @@ export const COMMANDS: readonly CommandDef[] = [
     options: [outOpt("write { commands } to <file>")],
     examples: ["axiom setup import-guard guard-tooluse.ps1 -o commands.json"],
     run: (a) => cmdImportGuard(a),
+  },
+  {
+    path: ["setup", "off"],
+    summary: "stop the gate running here: strip the AXIOM hook entries (the policy stays)",
+    usage: "axiom setup off [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup off --dry-run", "axiom setup off"],
+    run: (a) => cmdSetupOff(a),
+  },
+  {
+    path: ["setup", "on"],
+    summary: "re-wire a repository turned off (idempotent; the same as setup init --upgrade)",
+    usage: "axiom setup on [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup on"],
+    run: (a) => cmdSetupOn(a),
+  },
+  {
+    path: ["setup", "remove"],
+    summary: "take AXIOM out: hooks, the MCP entry and the policy files (the state stays)",
+    usage: "axiom setup remove [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup remove --dry-run", "axiom setup remove"],
+    run: (a) => cmdSetupRemove(a),
   },
   // ---- 3.0 journal / audit -----------------------------------------------------------------
   {

@@ -757,6 +757,18 @@ export async function cmdTry(argv: string[]): Promise<number> {
   return (await import("./try.js")).tryMain(argv, cliIo);
 }
 
+export async function cmdSetupOff(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("off", argv, cliIo);
+}
+
+export async function cmdSetupOn(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("on", argv, cliIo);
+}
+
+export async function cmdSetupRemove(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("remove", argv, cliIo);
+}
+
 export async function cmdPin(argv: string[]): Promise<number> {
   return (await import("./v3-lazy.js")).pinMain(argv, cliIo);
 }
