@@ -11,5 +11,8 @@ AXIOM 4.0 — the outcome of reality check #2 (three weeks of field use after 3.
   workflow rules are an opt-in pack (`house` stays as an alias for both).
 - Crash-safe apply (journal flushed per step, heartbeat lock, containment re-checked at commit).
 - Verifiable decision journal, session undo on by default, governed overrides.
+- MCP: an argument the declared input schema rejects is a coded tool error
+  (`ERR_INVALID_INPUT`) like every other failure, instead of the SDK's plain-text
+  "Input validation error: …" with no `code`. `tools/list` still advertises the true schema.
 
 `apiVersion` stays `axiom.codai.ro/v3`. See `MIGRATION.md` for the 3 → 4 behaviour table.
