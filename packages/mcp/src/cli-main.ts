@@ -935,14 +935,21 @@ export async function cmdInit(argv: string[]): Promise<number> {
     upgrade: { type: "boolean" },
     managed: { type: "boolean" },
     out: { type: "string" },
+    preset: { type: "string" },
     "dry-run": { type: "boolean" },
     json: { type: "boolean" },
   });
-  const { runInit, isHarnessArg, HARNESSES } = await import("./ops-lazy.js");
+  const { runInit, isHarnessArg, HARNESSES, isPreset } = await import("./ops-lazy.js");
   const harness = values.harness ?? "auto";
   if (!isHarnessArg(harness)) throw new UsageError(`--harness must be auto|${HARNESSES.join("|")}`);
   const rootReal = await localRoot(values.root);
   const initOpts: Parameters<typeof runInit>[0] = { root: rootReal, harness };
+  if (values.preset !== undefined) {
+    if (!isPreset(values.preset)) {
+      throw new UsageError("--preset must be starter|strict|shared-clone");
+    }
+    initOpts.preset = values.preset;
+  }
   if (values["profile-name"] !== undefined) initOpts.profileName = values["profile-name"];
   if (values.force === true) initOpts.force = true;
   if (values.daemon === true) initOpts.daemon = true;

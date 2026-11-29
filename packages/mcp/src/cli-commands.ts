@@ -665,7 +665,8 @@ export const COMMANDS: readonly CommandDef[] = [
     summary: "wire a repo: MCP entry, hooks, profiles, .gitignore (idempotent)",
     usage:
       `axiom setup init [--root <dir>] [--harness ${HARNESSES}] [--daemon]\n` +
-      "                 [--profile-name <name>] [--force] [--upgrade] [--managed --out <dir>] [--json]",
+      "                 [--profile-name <name>] [--preset starter|strict|shared-clone]\n" +
+      "                 [--force] [--upgrade] [--managed --out <dir>] [--json]",
     options: [
       rootCwd,
       {
@@ -686,6 +687,13 @@ export const COMMANDS: readonly CommandDef[] = [
         arg: "<name>",
         default: "directory name",
         description: "name of .axiom/profiles/<name>.json",
+      },
+      {
+        name: "preset",
+        type: "string",
+        arg: "starter|strict|shared-clone",
+        default: "shared-clone",
+        description: "starting posture: core only, or core + shared-clone, or everything",
       },
       { name: "force", type: "boolean", description: "overwrite existing files" },
       {
@@ -709,6 +717,7 @@ export const COMMANDS: readonly CommandDef[] = [
     examples: [
       "axiom setup init",
       "axiom setup init --dry-run",
+      "axiom setup init --preset starter",
       "axiom setup init --harness claude --profile-name web --json",
     ],
     run: (a) => cmdInit(a),
@@ -908,14 +917,14 @@ export const COMMANDS: readonly CommandDef[] = [
   {
     path: ["report"],
     summary: "self-contained HTML report of gate decisions (no external assets)",
-    usage: "axiom report [--root <dir>] [--days 7] --out <file.html> [--json]",
+    usage: "axiom report [--root <dir>] [--days 7] [--out <file.html>] [--json]",
     options: [
       rootCwd,
       { name: "days", type: "string", arg: "<n>", default: "7", description: "window" },
-      outOpt("HTML file to write", "required"),
+      outOpt("HTML file to write (default: axiom-report.html)"),
       jsonOpt,
     ],
-    examples: ["axiom report --days 30 --out axiom-report.html"],
+    examples: ["axiom report --days 30 --out axiom-report.html", "axiom report --json"],
     run: (a) => cmdReport(a),
   },
   {

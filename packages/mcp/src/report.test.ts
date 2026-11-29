@@ -103,11 +103,17 @@ describe("axiom report", () => {
     const b = io();
     expect(await reportMain(["--root", repo.root, "--json", "--days", "2"], b.io)).toBe(0);
     expect(JSON.parse(b.out.join("\n")).days).toBe(2);
-    for (const bad of [["--root", repo.root], ["--days", "0", "--json"], ["--nope"]]) {
+    for (const bad of [["--days", "0", "--json"], ["--nope"]]) {
       const c = io();
       expect(await reportMain(bad, c.io)).toBe(2);
       expect(c.err.length).toBe(1);
     }
+    // S-1417: a bare `axiom report` writes the default file instead of failing with a usage error.
+    const def = io();
+    expect(await reportMain(["--root", repo.root], { ...def.io, cwd: repo.root })).toBe(0);
+    expect(await readFile(join(repo.root, "axiom-report.html"), "utf8")).toContain(
+      "AXIOM gate report",
+    );
     const missing = io();
     expect(await reportMain(["--root", join(repo.root, "nope"), "--json"], missing.io)).toBe(1);
   });

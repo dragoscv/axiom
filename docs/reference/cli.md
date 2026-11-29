@@ -842,7 +842,8 @@ wire a repo: MCP entry, hooks, profiles, .gitignore (idempotent).
 
 ```
 axiom setup init [--root <dir>] [--harness auto|copilot|claude|codex|vscode|cursor|windsurf|gemini|junie|cline|kiro|opencode] [--daemon]
-                 [--profile-name <name>] [--force] [--upgrade] [--managed --out <dir>] [--json]
+                 [--profile-name <name>] [--preset starter|strict|shared-clone]
+                 [--force] [--upgrade] [--managed --out <dir>] [--json]
 ```
 
 Old verb (hidden alias until 4.0): `axiom init`.
@@ -853,6 +854,7 @@ Old verb (hidden alias until 4.0): `axiom init`.
 | `--harness auto\|copilot\|claude\|codex\|vscode\|cursor\|windsurf\|gemini\|junie\|cline\|kiro\|opencode` | `auto` | auto = one harness per marker directory present |
 | `--daemon` | - | hooks call the native axiom-hook client / the daemon's HTTP hook |
 | `--profile-name <name>` | `directory name` | name of .axiom/profiles/<name>.json |
+| `--preset starter\|strict\|shared-clone` | `shared-clone` | starting posture: core only, or core + shared-clone, or everything |
 | `--force` | - | overwrite existing files |
 | `--upgrade` | - | bring an existing wiring up to date without --force |
 | `--managed` | - | write enterprise policy files into --out instead |
@@ -863,6 +865,7 @@ Old verb (hidden alias until 4.0): `axiom init`.
 ```sh
 axiom setup init
 axiom setup init --dry-run
+axiom setup init --preset starter
 axiom setup init --harness claude --profile-name web --json
 ```
 
@@ -1160,18 +1163,19 @@ reason is in the deny document and in the decision journal.
 self-contained HTML report of gate decisions (no external assets).
 
 ```
-axiom report [--root <dir>] [--days 7] --out <file.html> [--json]
+axiom report [--root <dir>] [--days 7] [--out <file.html>] [--json]
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `--root <dir>` | `.` | repository root |
 | `--days <n>` | `7` | window |
-| `-o, --out <file>` | `required` | HTML file to write |
+| `-o, --out <file>` | `stdout` | HTML file to write (default: axiom-report.html) |
 | `--json` | - | print the full result object instead of the text summary |
 
 ```sh
 axiom report --days 30 --out axiom-report.html
+axiom report --json
 ```
 
 <!-- notes:report -->

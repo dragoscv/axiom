@@ -97,6 +97,8 @@ export interface InitOptions {
    * Never creates a file that is not there; never removes a user key.
    */
   upgrade?: boolean;
+  /** S-1417: the starting posture written into the gate profile (`starter` / `strict` / `shared-clone`). */
+  preset?: Preset;
   /** S-1207: write the managed/enterprise policy layers into `out` (never system paths). */
   managed?: { out: string };
   /**
@@ -708,6 +710,35 @@ export const GATE_PROFILE = {
   commands: { pack: "house" },
   hard: ["house.forcePush", "house.resetHard", "house.cleanForce", "house.worktreeRemoveForce"],
 };
+
+/** `setup init --preset` (S-1417): the three starting postures. */
+export type Preset = "starter" | "strict" | "shared-clone";
+
+export function isPreset(v: string): v is Preset {
+  return v === "starter" || v === "strict" || v === "shared-clone";
+}
+
+/**
+ * The repository gate profile to write, adjusted by the preset:
+ *   starter       the portable minimum: the `core` pack only.
+ *   shared-clone  `core` + the shared-clone workflow rules (the `house` alias) - the default.
+ *   strict        `house` plus every topic pack, `outside: deny`, no overrides, PII scanning on.
+ */
+export function presetGateProfile(preset: Preset | undefined): Record<string, unknown> {
+  const doc = JSON.parse(JSON.stringify(GATE_PROFILE)) as Record<string, unknown>;
+  const commands: Record<string, unknown> = { ...(doc.commands as Record<string, unknown>) };
+  if (preset === "starter") commands.pack = "core";
+  else if (preset === "shared-clone") commands.pack = "house";
+  else if (preset === "strict") {
+    commands.pack = "house";
+    commands.packs = ["cloud", "kubernetes", "database", "iac", "secrets"];
+    doc.outside = "deny";
+    doc.override = false;
+    doc.pii = true;
+  }
+  doc.commands = commands;
+  return doc;
+}
 
 // ------------------------------------------------- shared with doctor (S-1204) --
 
@@ -1550,7 +1581,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     );
   }
   await w.owned(`.axiom/profiles/${profile}.json`, json(repoProfile(profile)));
-  await w.owned(INIT_FILES.gateProfile, json(GATE_PROFILE));
+  await w.owned(INIT_FILES.gateProfile, json(presetGateProfile(opts.preset)));
   await w.appendLines(INIT_FILES.gitignore, GITIGNORE_LINES);
   if (await gitignoreHidesPolicy(root)) {
     notes.push(
