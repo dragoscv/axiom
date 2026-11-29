@@ -204,15 +204,16 @@ were fixed and verified in the follow-up session described under *Verified state
 
 ## Open, with the reason
 
-- **MC-17 — generated tool spec size.** Measured on the current tree: the committed
-  `spec/tools.json` is **154 KB**, of which **110 KB is the pretty-printed `outputSchema` of the
-  19 tools** (the same content is 50 KB compact) and only 5.6 KB is descriptions. The obvious
-  cheap fix — hoisting the shared parts into `$defs` and referencing them — would put **`$ref` on
-  the wire**, which is precisely what a previous fix had to remove because Gemini rejects a
-  self-referential `$defs` loop and VS Code unrolls a `$ref` array into `{ "type": "array" }`
-  without `items` (a 400). Disposition: **accepted, with the measurement**; the only safe
-  reduction is to stop pretty-printing the committed artifact (a diff-readability cost, and an
-  owner decision), or to shrink the value schemas themselves. No code change was made.
+- **MC-17 — generated tool spec size: the size is accepted, the `$ref` half is fixed.** Measured:
+  the committed `spec/tools.json` is **154 KB**, of which **110 KB is the pretty-printed
+  `outputSchema` of the 19 tools** (the same content is 50 KB compact) and only 5.6 KB is
+  descriptions. The size itself is accepted with the measurement: the reduction the finding
+  suggested (hoist the shared parts into `$defs`) is exactly the `$ref` shape a previous fix had
+  to remove, so following it would trade a cosmetic number for a client-visible 400. The addendum
+  records the one thing the finding got right by accident: `$defs` was already on the wire, in
+  five recursive OUTPUT schemas, and it stays there because JSON Schema has no other spelling for
+  a cycle. What remains open is the cosmetic question only (compact the committed artifact, or
+  shrink the value schemas), and it is an owner decision, not a defect.
 - **MC-21 — the tasks wire extension is not advertised.** Deliberate: AXIOM models long-running
   work as ordinary tools (`axiom_check_start` + `axiom_task_get`), recorded as decision **D-24**
   in `packages/mcp/src/tasks.ts` and in `docs/reference/mcp-tools.md`. This is a documented
@@ -255,3 +256,43 @@ Verification is a gate, not an opinion: `biome check .`, `pnpm typecheck` (every
 - What did not: leaving anything outside git. Also, a batch of builders all running at once
   saturates the machine enough to make the timing-based guards unusable, which is why the audit
   ran the field forensics first and the code reading second.
+
+## Addendum — found while building the follow-up tooling (2026-11-29)
+
+Three real defects surfaced while implementing the follow-up ideas; each is fixed and pinned.
+
+- **`$ref` was unguarded, and the advertised schema could drift from the spec.** A guard written
+  to forbid the `$ref` shape (what made VS Code answer 400, and had to be flattened out of
+  `axiom_plan_begin`) found **26 occurrences** on its first run — all of them in OUTPUT schemas,
+  because five tools return a genuinely recursive type (the `axiom_axm_parse` AST, a check
+  report's fact maps) and JSON Schema has no other spelling for a cycle. The input half, which is
+  what a client builds a call from, was already clean: that is what the earlier fix achieved, and
+  nothing since had checked it. Two things follow. `registerTool` now advertises through the same
+  renderer `spec/tools.json` uses, with `reused: "inline"` so that reuse can never introduce a
+  ref, which closes the drift between the wire and the committed spec; and
+  `scripts/check-no-ref-on-wire.mjs` (the runner discovers `check-*.mjs` automatically) fails the
+  build if an input schema gains a `$ref`, if a `$ref` resolves to nothing, or if an array loses
+  its `items`, while naming the recursive outputs it allows instead of passing silently. The
+  committed spec is byte-identical, so this changes no behaviour — it removes a way to lose one.
+- **The decision journal did not redact PII, and let unquoted credentials through.**
+  `decisions.ts` filtered the shared pattern table down to `kind === "secret"`, so a personal
+  e-mail, a Romanian CNP or a card number inside a command was written to disk verbatim, and the
+  credential matcher's quote requirement meant `API_TOKEN=…` and `--token=…` survived. A journal
+  line is written and kept, so it now redacts with the whole table (over-redacting a forensic
+  record is the cheap direction) plus a journal-only matcher for the unquoted form. Note the two
+  matchers have opposite costs: the write check must stay conservative because a false positive
+  REFUSES a write, while the journal may over-redact.
+- **The fix itself was wrong once, and the new test caught it.** The unquoted matcher ran over
+  already-redacted text and rewrote `--token=[REDACTED:jwt]` into
+  `--token=[REDACTED:credentialAssignment]`, losing which pattern fired. It now skips a value an
+  earlier pattern replaced. This is the clearest argument for the rule that a fix ships with the
+  test that can fail: the test was written by a different agent than the fix.
+
+Artifacts added with these: `scripts/check-no-ref-on-wire.mjs`,
+`packages/mcp/src/decisions-redaction.test.ts`, `packages/mcp/src/dist-contract.test.ts` (drives
+the BUILT bundle over stdio — it is red until `dist` is rebuilt, by design), the doctor's
+`spec.tools` drift check with `packages/mcp/src/doctor-spec.test.ts`,
+`scripts/gen-findings-status.mjs` + `docs/research/findings-2.json` +
+`docs/research/2026-11-11-reality-check-2-status.md` (14 rows, 12 verified against git), and
+`docs/design/4.0-contracts.md`, the recovered frozen 4.0 contracts committed so they cannot be
+swept again.

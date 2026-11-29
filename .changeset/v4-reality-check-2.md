@@ -20,5 +20,21 @@ AXIOM 4.0 — the outcome of reality check #2 (three weeks of field use after 3.
 - `acp-proxy` remembers the tool calls a session announces in its `session/update` notifications:
   ACP's example sends only a `toolCallId` in the permission request, which previously meant "no
   target, allow". `session/resume` is now a `cwd` source too.
+- **The `$ref` invariant is now enforced, and the advertised schema cannot drift from the spec.**
+  The tool catalogue carries a `$defs` block plus `$ref`s — but only in the OUTPUT schemas of the
+  five tools whose result type is genuinely recursive (the `axiom_axm_parse` AST, a check report's
+  fact maps); JSON Schema has no other spelling for a cycle. Every INPUT schema is already
+  self-contained, which is the half a client builds a call from and the half a previous fix had to
+  flatten out of `axiom_plan_begin` because Gemini rejects a `$defs` loop and VS Code unrolls a
+  `$ref` array into `{ "type": "array" }` with no `items` (a 400). `registerTool` now advertises
+  through the same renderer `spec/tools.json` uses, with `reused: "inline"` so reuse can never
+  introduce a ref, and a new guard (`check-no-ref-on-wire`) fails the build if an input schema
+  gains one, if a `$ref` resolves to nothing, or if an array loses its `items` — naming the
+  recursive outputs it allows instead of passing silently. The committed spec is byte-identical.
+- **The decision journal redacts PII and unquoted credentials.** It filtered the pattern table to
+  `kind === "secret"`, so an e-mail, a CNP or a card number in a command was written to disk
+  verbatim, and the credential matcher's quote requirement let `API_TOKEN=…` / `--token=…` through.
+  The journal now uses the whole table (a record that is written is gone; over-redacting is the
+  cheap direction) plus a journal-only matcher for the unquoted form.
 
 `apiVersion` stays `axiom.codai.ro/v3`. See `MIGRATION.md` for the 3 → 4 behaviour table.

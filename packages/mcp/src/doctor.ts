@@ -1,12 +1,14 @@
 /**
- * `axiom doctor` (S-702): is this machine + root wired correctly? Each check is `ok | warn | fail`
- * with a message and a fix hint. Read-only apart from spawning the gate (which never writes).
- * Exit contract (cli-main): 0 when no check failed, 2 when any did — warnings never fail.
+ * `axiom doctor` (S-702): is this machine + root wired correctly? Each check is
+ * `ok | warn | fail | skip` with a message and a fix hint. Read-only apart from spawning the gate
+ * (which never writes). Exit contract (cli-main): 0 when no check failed, 2 when any did —
+ * warnings and skips never fail.
  */
 import { execFile, spawn } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { journalStatus, lockStatus, verifyChain } from "@codai/axiom-apply";
 import { loadProfile } from "@codai/axiom-checks";
 import { DAEMON_PROTOCOL, HEALTH_PATH, readDaemonState } from "./daemon-proto.js";
@@ -51,7 +53,7 @@ export {
   STEER_MIN_VERSION,
 };
 
-export type CheckStatus = "ok" | "warn" | "fail";
+export type CheckStatus = "ok" | "warn" | "fail" | "skip";
 
 export interface DoctorCheck {
   id: string;
@@ -231,6 +233,61 @@ export async function readJsonFile(
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Tool names declared by the committed `spec/tools.json`, or `undefined` when it is malformed. */
+function specToolNames(doc: unknown): string[] | undefined {
+  if (!Array.isArray(doc)) return undefined;
+  const names: string[] = [];
+  for (const entry of doc) {
+    if (!isRecord(entry) || typeof entry.name !== "string") return undefined;
+    names.push(entry.name);
+  }
+  return names;
+}
+
+/**
+ * S-1409: does the catalogue this build SERVES match the committed `spec/tools.json`? The spec is
+ * GENERATED from the registry (`pnpm --filter @codai/axiom-mcp build:spec`) and is what consumers
+ * read; when the binary serves a different tool set than the file on disk the drift is silent and
+ * shows up in someone else's harness. A drift is a warning, never a failure (a stale spec does not
+ * break an install), and an unreadable spec is a skip, not a fault.
+ *
+ * `served` is the tool-name list a server instance advertises; the default is this build's full
+ * registry, which is what the package ships.
+ */
+export async function checkSpecTools(served?: readonly string[]): Promise<DoctorCheck> {
+  const names = served ?? (await import("./tools.js")).TOOL_DEFS.map((t) => t.name);
+  const abs = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "spec", "tools.json");
+  const file = await readJsonFile(abs);
+  if (file === undefined) return check("spec.tools", "skip", `no committed spec at ${abs}`);
+  if (file.error !== undefined) {
+    return check("spec.tools", "skip", `committed ${abs} unreadable: ${file.error}`);
+  }
+  const specNames = specToolNames(file.doc);
+  if (specNames === undefined) {
+    return check("spec.tools", "skip", `committed ${abs} is not an array of { name } entries`);
+  }
+  const servedSet = new Set(names);
+  if (servedSet.size === specNames.length && specNames.every((n) => servedSet.has(n))) {
+    return check(
+      "spec.tools",
+      "ok",
+      `served catalogue matches spec/tools.json (${specNames.length} tools)`,
+    );
+  }
+  const specSet = new Set(specNames);
+  const differing = [...new Set([...servedSet, ...specNames])].filter(
+    (n) => specSet.has(n) !== servedSet.has(n),
+  );
+  const shown = differing.slice(0, 5).join(", ");
+  const more = differing.length > 5 ? ` (+${differing.length - 5} more)` : "";
+  return check(
+    "spec.tools",
+    "warn",
+    `served ${servedSet.size} tool(s), spec has ${specNames.length} — differing: ${shown}${more}`,
+    "regenerate the committed spec: pnpm --filter @codai/axiom-mcp build:spec",
+  );
 }
 
 const NPX_RE = /\bnpx\b/;
@@ -1271,6 +1328,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
 
   checks.push(...(await checkProfiles(root)));
   checks.push(await checkGitignore(root));
+  checks.push(await checkSpecTools());
   // S-1206: hooks that auto-answer MCP elicitation defeat the human-only confirm step.
   // Dynamic: elicit-audit imports stripJsonc from this module.
   const { auditElicitationHooks } = await import("./elicit-audit.js");

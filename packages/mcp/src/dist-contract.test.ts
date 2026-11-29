@@ -129,6 +129,8 @@ class StdioRpc {
 }
 
 describe("dist-contract: the built bundle (dist/cli.js) speaks the wire for real", () => {
+  // Skip reason: the built bundle IS the subject here, and building is a separate step. An absent
+  // dist must be visible, never a silent pass.
   it.skipIf(!hasDist)(
     hasDist
       ? "raw 2025 JSON-RPC over stdio: 19 tools, inlined schemas, a rejected argument coded"
@@ -182,11 +184,22 @@ describe("dist-contract: the built bundle (dist/cli.js) speaks the wire for real
           `expected ERR_INVALID_INPUT; result was ${call.raw}`,
         ).toBe("ERR_INVALID_INPUT");
 
-        // (c) the advertised schemas are inlined — a client never has to resolve $ref/$defs.
-        expect(listed.raw.includes("$ref"), "tools/list payload must not contain $ref").toBe(false);
-        expect(listed.raw.includes("$defs"), "tools/list payload must not contain $defs").toBe(
-          false,
-        );
+        // (c) every INPUT schema is self-contained. A client builds a call from it, and the shape
+        // that made VS Code answer 400 was a `$ref` array unrolled into `{ "type": "array" }` with
+        // no `items`. A recursive OUTPUT schema may still carry `$defs` — JSON Schema has no other
+        // spelling for an AST — so the assertion is scoped to the input half;
+        // `scripts/check-no-ref-on-wire.mjs` walks both halves and names the recursion it allows.
+        for (const entry of tools) {
+          const tool = entry as { name?: unknown; inputSchema?: unknown };
+          const label = typeof tool.name === "string" ? tool.name : "?";
+          const input = JSON.stringify(tool.inputSchema);
+          expect(input.includes('"$ref"'), `${label}: inputSchema must not contain $ref`).toBe(
+            false,
+          );
+          expect(input.includes('"$defs"'), `${label}: inputSchema must not contain $defs`).toBe(
+            false,
+          );
+        }
       } finally {
         child.stdin?.end();
         child.kill();
