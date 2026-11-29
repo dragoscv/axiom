@@ -49,13 +49,15 @@
     "dist",
     "!dist/**/*.map",
     "examples",
-    "README.md"
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "node ../../scripts/gen-third-party-notices.mjs --package packages/axm"
   },
   "dependencies": {
     "@codai/axiom-schema": "workspace:*",
