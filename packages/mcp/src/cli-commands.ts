@@ -43,6 +43,7 @@ import {
   cmdStatus,
   cmdSuggestProfile,
   cmdTrust,
+  cmdTry,
   cmdUndo,
   cmdVerify,
 } from "./cli-main.js";
@@ -1088,6 +1089,14 @@ export const COMMANDS: readonly CommandDef[] = [
     ],
     examples: ["axiom demo incidents", "axiom demo incidents --id OPS-2"],
     run: (a) => cmdDemoIncidents(a),
+  },
+  {
+    path: ["try"],
+    summary: "run the wired harness hook against canned calls and print each decision",
+    usage: "axiom try [--root <dir>] [--json]",
+    options: [rootCwd, jsonOpt],
+    examples: ["axiom try", "axiom try --json"],
+    run: (a) => cmdTry(a),
   },
 ];
 

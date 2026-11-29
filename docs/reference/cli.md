@@ -144,6 +144,7 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom schema` | - | print the JSON Schema of one wire type |
 | `axiom licenses` | - | AXIOM's own licence and the third-party notices bundled into the build |
 | `axiom demo incidents` | - | the real field incidents AXIOM was built from, and the rule that catches each |
+| `axiom try` | - | run the wired harness hook against canned calls and print each decision |
 
 ## `plan`
 
@@ -1380,4 +1381,25 @@ axiom demo incidents --id OPS-2
 ```
 
 <!-- notes:demo incidents -->
+<!-- /notes -->
+
+## `try`
+
+run the wired harness hook against canned calls and print each decision.
+
+```
+axiom try [--root <dir>] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom try
+axiom try --json
+```
+
+<!-- notes:try -->
 <!-- /notes -->

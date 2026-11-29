@@ -753,6 +753,10 @@ export async function cmdDemoIncidents(argv: string[]): Promise<number> {
   return (await import("./demo.js")).demoMain(argv, cliIo);
 }
 
+export async function cmdTry(argv: string[]): Promise<number> {
+  return (await import("./try.js")).tryMain(argv, cliIo);
+}
+
 export async function cmdPin(argv: string[]): Promise<number> {
   return (await import("./v3-lazy.js")).pinMain(argv, cliIo);
 }
