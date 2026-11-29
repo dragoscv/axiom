@@ -481,13 +481,19 @@ the two:
 - each `session/request_permission` is judged by the in-process gate (one payload per target:
   `diff` paths, `locations`, a path in `rawInput`; `execute` → the shell scan; the session `cwd`
   is learned from `session/new` / `session/load`);
+- the agent's OWN client requests are judged too: `fs/write_text_file` as `Write` (path and
+  content) and `terminal/create` as `Bash` (the command line), because ACP defines no hook for
+  its `fs/*` / `terminal/*` methods and an agent could otherwise write or execute wherever the
+  client enforced nothing. A deny answers the **agent** with a JSON-RPC error
+  (`code: -32000`, `data.code` = the gate code) and the request never reaches the client;
 - on a **deny** the proxy answers the agent itself with the `reject_once` option (else
   `reject_always`, else `cancelled`) and the client never sees the request; on an **allow** the
   request goes to the client, so the human keeps the final say. An edit with no target is denied.
 
 Point the client's agent command at the proxy, e.g. in Zed `"command": "axiom", "args":
 ["acp-proxy", "--root", "/abs/repo", "--", "gemini", "--experimental-acp"]`. Library users call
-`acpPermissionDecision(request, { cwd })` directly.
+`acpPermissionDecision(request, { cwd })` for a permission request and `acpClientGatePayloads` +
+`judgeGatePayloads` for a client request.
 
 ## Claude Desktop and other stdio clients
 

@@ -150,6 +150,83 @@ export function acpToGatePayloads(
   return name === undefined ? [] : [{ ...base, tool_name: name, tool_input: raw }];
 }
 
+/** A deny reason and code, or `undefined` when every payload was allowed. */
+export interface GateDenial {
+  reason?: string;
+  code?: string;
+}
+
+/**
+ * Run the gate over one call's payloads: the first deny wins and a gate that THROWS is a deny
+ * (fail closed), reported as `ERR_INTERNAL` with the thrown message — never a silent allow.
+ */
+export async function judgeGatePayloads(
+  payloads: readonly Record<string, unknown>[],
+  cwd: string,
+  opts: AcpGateOptions,
+): Promise<GateDenial | undefined> {
+  const gate = opts.runGate ?? runGate;
+  for (const p of payloads) {
+    let r: GateResult;
+    try {
+      r = await gate(JSON.stringify(p), { ...opts.gate, root: cwd, format: "claude" });
+    } catch (err) {
+      return {
+        reason: `AXIOM GATE DENY ERR_INTERNAL: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (r.decision === "deny") {
+      const reason = r.stderr.find((l) => l.startsWith("AXIOM GATE"));
+      return {
+        ...(reason === undefined ? {} : { reason }),
+        ...(r.code === undefined ? {} : { code: r.code }),
+      };
+    }
+  }
+  return undefined;
+}
+
+/** ACP agent → client requests that WRITE or EXECUTE; each is judged before it is forwarded. */
+export const ACP_GATED_CLIENT_METHODS = ["fs/write_text_file", "terminal/create"] as const;
+
+/** JSON-RPC error code the proxy answers an agent with when the gate denies a client request. */
+export const ACP_GATE_DENIED_CODE = -32000;
+
+/**
+ * Gate payloads (Claude shape) for one agent → client REQUEST. ACP has no hook for its own `fs/*`
+ * and `terminal/*` methods — the agent asks the CLIENT directly — so without this the proxy
+ * forwarded `fs/write_text_file` and `terminal/create` ungated and an agent could write or
+ * execute wherever the client enforced nothing (MC-11/12). A GATED method whose target is
+ * missing yields one PATHLESS payload, so the gate denies it instead of the proxy allowing a
+ * nameless write. Returns `[]` for a method that is not gated (forward untouched).
+ */
+export function acpClientGatePayloads(
+  method: string,
+  params: Json,
+  cwd: string,
+): Record<string, unknown>[] {
+  if (!(ACP_GATED_CLIENT_METHODS as readonly string[]).includes(method)) return [];
+  const base = {
+    hook_event_name: "PreToolUse",
+    cwd: typeof params.cwd === "string" && params.cwd !== "" ? params.cwd : cwd,
+    ...(typeof params.sessionId === "string" ? { session_id: params.sessionId } : {}),
+  };
+  if (method === "fs/write_text_file") {
+    const path = typeof params.path === "string" ? params.path : "";
+    const content = typeof params.content === "string" ? params.content : undefined;
+    return [
+      {
+        ...base,
+        tool_name: "Write",
+        tool_input:
+          path === "" ? {} : { file_path: path, ...(content === undefined ? {} : { content }) },
+      },
+    ];
+  }
+  const command = commandOf(params);
+  return [{ ...base, tool_name: "Bash", tool_input: command === undefined ? {} : { command } }];
+}
+
 function pick(
   options: readonly AcpPermissionOption[],
   kinds: readonly string[],
@@ -170,27 +247,11 @@ export async function acpPermissionDecision(
   request: AcpPermissionRequest,
   opts: AcpGateOptions,
 ): Promise<AcpDecision> {
-  const gate = opts.runGate ?? runGate;
-  let denied: { reason?: string; code?: string } | undefined;
-  for (const p of acpToGatePayloads(request.toolCall, opts.cwd, request.sessionId)) {
-    let r: GateResult;
-    try {
-      r = await gate(JSON.stringify(p), { ...opts.gate, root: opts.cwd, format: "claude" });
-    } catch (err) {
-      denied = {
-        reason: `AXIOM GATE DENY ERR_INTERNAL: ${err instanceof Error ? err.message : String(err)}`,
-      };
-      break;
-    }
-    if (r.decision === "deny") {
-      const reason = r.stderr.find((l) => l.startsWith("AXIOM GATE"));
-      denied = {
-        ...(reason === undefined ? {} : { reason }),
-        ...(r.code === undefined ? {} : { code: r.code }),
-      };
-      break;
-    }
-  }
+  const denied = await judgeGatePayloads(
+    acpToGatePayloads(request.toolCall, opts.cwd, request.sessionId),
+    opts.cwd,
+    opts,
+  );
   if (denied === undefined) {
     const id = pick(request.options, ["allow_once", "allow_always"]);
     // No allow option at all: nothing to select; the proxy forwards to the human.
@@ -223,6 +284,11 @@ export interface AcpProxyOptions {
   gate?: GateOptions;
   /** Test seam. */
   decide?: (req: AcpPermissionRequest, cwd: string) => Promise<AcpDecision>;
+  /** Test seam: judge the payloads of an agent → client write/execute request (MC-11/12). */
+  judgePayloads?: (
+    payloads: readonly Record<string, unknown>[],
+    cwd: string,
+  ) => Promise<GateDenial | undefined>;
   /** Called with every gate deny the proxy answered (stderr logging). */
   onDeny?: (d: AcpDecision, req: AcpPermissionRequest) => void;
 }
@@ -252,6 +318,18 @@ export async function runAcpProxy(opts: AcpProxyOptions): Promise<void> {
     opts.decide ??
     ((req: AcpPermissionRequest, cwd: string) =>
       acpPermissionDecision(req, { cwd, ...(opts.gate === undefined ? {} : { gate: opts.gate }) }));
+  const gateOpts: AcpGateOptions = {
+    cwd: opts.root,
+    ...(opts.gate === undefined ? {} : { gate: opts.gate }),
+  };
+  const judge =
+    opts.judgePayloads ??
+    ((payloads: readonly Record<string, unknown>[], cwd: string) =>
+      judgeGatePayloads(payloads, cwd, gateOpts));
+  /** The cwd of a session seen via `session/new` / `session/load`, else `--root`. */
+  const cwdFor = (params: Json): string =>
+    (typeof params.sessionId === "string" ? sessionCwd.get(params.sessionId) : undefined) ??
+    opts.root;
   const send = (w: Writable, msg: string) => {
     w.write(`${msg}\n`);
   };
@@ -312,6 +390,55 @@ export async function runAcpProxy(opts: AcpProxyOptions): Promise<void> {
             JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { outcome: d.outcome } }),
           );
           continue;
+        }
+      }
+      // MC-11/12: an agent → client WRITE or EXECUTE request is judged here too. ACP defines no
+      // hook for its `fs/*` / `terminal/*` methods, so before this the gate never saw them and an
+      // agent could write or execute wherever the client enforced nothing. A deny answers the
+      // AGENT with a JSON-RPC error and the request is never forwarded.
+      if (
+        msg !== undefined &&
+        typeof msg.method === "string" &&
+        msg.id !== undefined &&
+        params !== undefined
+      ) {
+        const payloads = acpClientGatePayloads(msg.method, params, cwdFor(params));
+        if (payloads.length > 0) {
+          let denial: GateDenial | undefined;
+          try {
+            denial = await judge(payloads, cwdFor(params));
+          } catch (err) {
+            denial = {
+              reason: `AXIOM GATE DENY ERR_INTERNAL: ${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+          if (denial !== undefined) {
+            opts.onDeny?.(
+              { outcome: { outcome: "cancelled" }, decision: "deny", ...denial },
+              {
+                ...(typeof params.sessionId === "string" ? { sessionId: params.sessionId } : {}),
+                toolCall: {
+                  name: msg.method,
+                  kind: msg.method === "terminal/create" ? "execute" : "edit",
+                  rawInput: params,
+                },
+                options: [],
+              },
+            );
+            send(
+              opts.agentOut,
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: ACP_GATE_DENIED_CODE,
+                  message: denial.reason ?? `AXIOM GATE DENY ${msg.method}`,
+                  ...(denial.code === undefined ? {} : { data: { code: denial.code } }),
+                },
+              }),
+            );
+            continue;
+          }
         }
       }
       send(opts.clientOut, line);
