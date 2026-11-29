@@ -149,13 +149,16 @@ code-server. Requires GCP access (`gcloud auth`).
 ```powershell
 pwsh -NoProfile -File scripts/visual-cloud/bake-image.ps1
 # or pin a code-server version / project:
-pwsh -NoProfile -File scripts/visual-cloud/bake-image.ps1 -Project brivio-488003 -CodeServerVersion 4.101.2
+pwsh -NoProfile -File scripts/visual-cloud/bake-image.ps1 -Project brivio-488003 -CodeServerVersion 4.146.0
 ```
 
 It reads the Node **major** from `node-version:` in `.github/workflows/ci.yml`
 (the repo pins no exact patch) and resolves it to the newest patch of that line
 on `nodejs.org` - `-NodeVersion 24.11.0` skips the lookup; pnpm comes from
-`packageManager`, Playwright from `PW_VERSION` in `run.mjs`. It creates a bake VM
+`packageManager`, Playwright from `PW_VERSION` in `run.mjs`. code-server must be
+new enough for the extension: `4.<minor>` ships VS Code `1.<minor>`, so the
+script refuses a version below `engines.vscode` in `packages/vscode-axm/package.json`
+(the `--vsix` capture installs the packaged extension into it). It creates a bake VM
 with `bake-image.sh` as its startup script, waits for the VM to power itself
 off, snapshots the disk into image family `axiom-visual-runner`, keeps the
 newest 3 images and deletes the bake VM. A stale image still works - the run VM

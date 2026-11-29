@@ -107,9 +107,13 @@ export default defineConfig({
         {
           // Wide tables and diagrams scroll horizontally: give each overflowing one keyboard
           // access (WCAG 1.4.10 reflow, 2.1.1; axe scrollable-region-focusable).
+          // A single measurement at DOMContentLoaded is not enough: a table is only wider than
+          // its column once the web font has replaced the fallback, so the pass runs again on
+          // load, after `document.fonts.ready` and on resize. Idempotent, and it never removes
+          // an attribute it added.
           tag: "script",
           content:
-            "addEventListener('DOMContentLoaded',()=>{const tag=(el,label)=>{if(el.scrollWidth>el.clientWidth){el.tabIndex=0;if(!el.hasAttribute('aria-label'))el.setAttribute('aria-label',label+', scrollable')}};for(const t of document.querySelectorAll('.sl-markdown-content table'))tag(t,(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)');for(const d of document.querySelectorAll('.ax-pipeline'))tag(d,'Pipeline diagram');for(const m of document.querySelectorAll('.mermaid'))tag(m,'Diagram')})",
+            "const tagScrollable=()=>{const tag=(el,label)=>{if(el.scrollWidth>el.clientWidth){el.tabIndex=0;if(!el.hasAttribute('aria-label'))el.setAttribute('aria-label',label+', scrollable')}};for(const t of document.querySelectorAll('.sl-markdown-content table'))tag(t,(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)');for(const d of document.querySelectorAll('.ax-pipeline'))tag(d,'Pipeline diagram');for(const m of document.querySelectorAll('.mermaid'))tag(m,'Diagram')};addEventListener('DOMContentLoaded',tagScrollable);addEventListener('load',tagScrollable);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tagScrollable);let tagTimer;addEventListener('resize',()=>{clearTimeout(tagTimer);tagTimer=setTimeout(tagScrollable,150)});",
         },
         {
           tag: "meta",

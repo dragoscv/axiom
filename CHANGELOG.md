@@ -1,6 +1,6 @@
 # Changelog
 
-[Docs site](https://dragoscv.github.io/axiom/) · [README](README.md) · [GitHub Releases](https://github.com/dragoscv/axiom/releases) · [Versioning policy](docs/versioning.md)
+[Docs site](https://dragoscv.github.io/axiom/) · [README](README.md) · [GitHub Releases](https://github.com/dragoscv/axiom/releases) · [Versioning policy](docs/reference/versioning.md)
 
 All `@codai/axiom-*` packages form one **fixed Changesets group**: they share a single
 version and are published together on every `v*` tag by

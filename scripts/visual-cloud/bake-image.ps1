@@ -29,7 +29,7 @@ param(
   [string]$Project = 'brivio-488003',
   [string]$Zone = 'europe-central2-a',
   [string]$Family = 'axiom-visual-runner',
-  [string]$CodeServerVersion = '4.101.2',
+  [string]$CodeServerVersion = '4.146.0',
   [string]$Machine = 'n2d-standard-8',
   [string]$NodeVersion = ''
 )
@@ -75,6 +75,16 @@ $pw = [regex]::Match(
   'PW_VERSION\s*=\s*"([\d.]+)"').Groups[1].Value
 if (-not ($pnpm -and $node -and $pw)) {
   throw "version discovery failed: pnpm=$pnpm node=$node playwright=$pw"
+}
+# The `--vsix` capture installs the packaged extension into the baked code-server, so its VS Code
+# must satisfy `engines.vscode`. code-server 4.<minor> ships VS Code 1.<minor>; installing into an
+# older one fails with "not compatible with VS Code 1.<minor>" AFTER a bake + a run VM are paid
+# for, so the mismatch is refused here. Raise -CodeServerVersion (or lower engines.vscode) then.
+$engines = (Get-Content "$root\packages\vscode-axm\package.json" -Raw | ConvertFrom-Json).engines.vscode
+$engineMinor = [int]([regex]::Match("$engines", '\d+\.(\d+)').Groups[1].Value)
+$codeMinor = [int]([regex]::Match($CodeServerVersion, '^\d+\.(\d+)').Groups[1].Value)
+if ($engineMinor -and $codeMinor -lt $engineMinor) {
+  throw "code-server $CodeServerVersion ships VS Code 1.$codeMinor, but packages/vscode-axm needs engines.vscode $engines - pass a newer -CodeServerVersion (see https://github.com/coder/code-server/releases)"
 }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
 $vm = "axiom-visual-bake-$stamp"
