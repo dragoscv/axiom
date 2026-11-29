@@ -116,7 +116,7 @@ function selfTest() {
         'import { exec as run } from "node:child_process";',
         'import cp from "node:child_process";',
         "export function a(c: string) {",
-        "  run(`git checkout ${c}`);",
+        `  run(\`git checkout \${c}\`);`,
         '  cp.execSync("rm -rf /", { shell: true });',
         "}",
       ].join("\n"),
