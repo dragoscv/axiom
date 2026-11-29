@@ -104,6 +104,26 @@ describe("AxiomError", () => {
     expect(e.toJSON()).toEqual({ code: "ERR_INTERNAL", message: "wrapped" });
   });
 
+  it("carries an actionable hint and emits it in toJSON (S-1417)", () => {
+    const e = new AxiomError("ERR_USAGE", "unknown command 'foo'", {
+      hint: "Run 'axiom --help' for usage, options and examples.",
+    });
+    expect(e.hint).toBe("Run 'axiom --help' for usage, options and examples.");
+    expect(e.toJSON()).toEqual({
+      code: "ERR_USAGE",
+      message: "unknown command 'foo'",
+      details: { hint: "Run 'axiom --help' for usage, options and examples." },
+    });
+  });
+
+  it("hint merges into an existing details object without dropping its keys (S-1417)", () => {
+    const e = new AxiomError("ERR_EMITTER_UNKNOWN", "no emitter", {
+      details: { emitter: "x" },
+      hint: "install it",
+    });
+    expect(e.toJSON().details).toEqual({ emitter: "x", hint: "install it" });
+  });
+
   it("isAxiomError accepts instances and structural clones", () => {
     expect(isAxiomError(new AxiomError("ERR_EBUSY"))).toBe(true);
     expect(isAxiomError({ name: "AxiomError", code: "ERR_EBUSY", message: "x" })).toBe(true);

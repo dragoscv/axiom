@@ -1363,7 +1363,11 @@ function usageFail(
       JSON.stringify({
         code: "ERR_USAGE",
         message,
-        details: { ...(usage === undefined ? {} : { usage }), help },
+        details: {
+          ...(usage === undefined ? {} : { usage }),
+          help,
+          hint: `Run '${help}' for usage, options and examples.`,
+        },
       }),
     );
   } else {

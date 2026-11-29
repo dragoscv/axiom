@@ -130,9 +130,10 @@ describe.skipIf(!hasDist)("cli (dist/cli.js)", () => {
     const env = JSON.parse(j.stderr) as {
       code: string;
       message: string;
-      details: { usage: string };
+      details: { usage: string; hint: string };
     };
     expect(env.code).toBe("ERR_USAGE");
+    expect(env.details.hint).toContain("--help");
     expect(env.details.usage).toMatch(/^axiom plan compile/);
   });
 
