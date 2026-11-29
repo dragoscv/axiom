@@ -276,6 +276,28 @@ pre.mermaid,
   color: var(--ax-seal-deep);
 }
 
+/* ---- WCAG 2.2 SC 2.5.8 (target size, minimum) ------------------------------------- */
+/*
+ * The chrome links of Starlight are text links whose box is a few pixels under the 24x24 CSS px
+ * minimum: axe (`wcag22aa`) reports `target-size` on the skip link of every page and on the
+ * sidebar/table-of-contents links. Growing the hit area with `min-height` + centring keeps the
+ * text exactly where it was (the rows are already flex) and makes them easier to hit on touch.
+ * `display: flex` is set only where the element is a block-level row already.
+ */
+.sl-skip-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding-inline: 0.75rem;
+}
+.sidebar-content a,
+.sidebar-content summary,
+.right-sidebar a {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+}
+
 /* ---- The pipeline draws itself once (hero) ---------------------------------------- */
 .ax-pipeline {
   margin: 2.5rem auto 0;
