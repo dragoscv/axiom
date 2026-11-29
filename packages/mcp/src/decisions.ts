@@ -134,27 +134,59 @@ export function decisionId(now: number = Date.now()): string {
   return time + rand;
 }
 
-const SECRET_ONLY = SECRET_PATTERNS.filter((p) => p.kind === "secret");
+/**
+ * The journal redacts with EVERY pattern, including the `pii` set that the write check runs only
+ * when a profile opts in (S-414: a maintainer's e-mail in a tree is not a reason to REFUSE a
+ * write). A journal line is a different thing — it is written to disk and kept — so a value that
+ * reaches it is gone. Over-redacting a forensic record is the cheap direction; leaking is not.
+ */
+const REDACT_PATTERNS = SECRET_PATTERNS;
+
+/**
+ * Journal-only: a credential value that is NOT quoted (`API_TOKEN=abcdef123456`, `--token=abcdef`).
+ * The check's `credentialAssignment` matcher requires quotes on purpose, because it REFUSES a
+ * write and a 3240-file corpus showed the unquoted look-alikes are usually a type annotation or a
+ * runtime value (S-414). Redaction pays the opposite cost, so the unquoted form is caught here.
+ * The keyword may sit inside a longer name (`API_TOKEN`), the value must be at least 6 characters
+ * and must not look like an interpolation or an obvious placeholder.
+ */
+const UNQUOTED_CRED =
+  /(?:^|[^A-Za-z0-9])[A-Za-z0-9_-]*?(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token|client[_-]?secret)[A-Za-z0-9_-]*\s*[:=]\s*([^\s"'`;|&]{6,})/gi;
+/** Never touch a value an earlier pattern already replaced (`--token=[REDACTED:jwt]`). */
+const UNQUOTED_CRED_PLACEHOLDER =
+  /^(?:\$\{|\{\{|<|%[(sd]|\[REDACTED|\$[A-Z_]|xxx|\*{3,}|\.{3,}|change[_-]?me|replace[_-]?me|placeholder|example|dummy|sample|true|false|null|none)/i;
+
+/** Redact the VALUE of every unquoted credential assignment, leaving the rest of the command. */
+function redactUnquotedCredentials(text: string): string {
+  UNQUOTED_CRED.lastIndex = 0;
+  return text.replace(UNQUOTED_CRED, (whole: string, _kw: string, value: string) =>
+    UNQUOTED_CRED_PLACEHOLDER.test(value)
+      ? whole
+      : `${whole.slice(0, whole.length - value.length)}[REDACTED:credentialAssignment]`,
+  );
+}
 
 function globalRe(re: RegExp): RegExp {
   return new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
 }
 
 /**
- * Replace every secret-pattern match in `text` with `[REDACTED:<pattern>]`. Regex patterns are
- * replaced span by span; test-only patterns (`credentialAssignment`) redact the smallest window
- * of up to 6 whitespace-separated tokens that matches, or the whole text as a last resort.
+ * Replace every pattern match in `text` with `[REDACTED:<pattern>]`. Regex patterns are replaced
+ * span by span; the patternless ones (a `test` function, e.g. `credentialAssignment`,
+ * `findPersonalEmail`) redact the smallest window of up to 6 whitespace-separated tokens that
+ * matches, or the whole text as a last resort. Unquoted credential assignments are handled at the
+ * end, so a value that the quoted matcher already took is not matched twice.
  */
 export function redactText(text: string): string {
   let out = text;
-  for (const p of SECRET_ONLY) {
+  for (const p of REDACT_PATTERNS) {
     if (p.re !== undefined) {
       out = out.replace(globalRe(p.re), `[REDACTED:${p.name}]`);
       continue;
     }
     if (p.test !== undefined) out = redactWindows(out, p.test, `[REDACTED:${p.name}]`);
   }
-  return out;
+  return redactUnquotedCredentials(out);
 }
 
 function redactWindows(text: string, test: (t: string) => boolean, mark: string): string {

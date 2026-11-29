@@ -51,7 +51,21 @@ export function jsonSchemaFor(kind: SchemaKind): Record<string, unknown> {
   };
 }
 
-/** Compact JSON Schema for tool input/output (spec/tools.json). */
+/**
+ * Compact JSON Schema for tool input/output (spec/tools.json AND the wire).
+ *
+ * MC-17: `reused` defaults to `"ref"`, which emits a `$defs` block plus `$ref` for every
+ * subschema that appears more than once — which a union like `toolOutputSchema` always does. MCP
+ * clients are expected to read this: Gemini rejects a `$defs` loop and VS Code unrolls a `$ref`
+ * array into `{ "type": "array" }` with no `items`, which the API answers with a 400 (that is why
+ * `axiom_plan_begin` had its input schema flattened). Inlining is larger and always valid, so the
+ * advertised schema and the committed spec carry no `$ref` at all.
+ */
 export function toolJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  return z.toJSONSchema(schema, { target: "draft-2020-12", io: "input", unrepresentable: "any" });
+  return z.toJSONSchema(schema, {
+    target: "draft-2020-12",
+    io: "input",
+    unrepresentable: "any",
+    reused: "inline",
+  });
 }

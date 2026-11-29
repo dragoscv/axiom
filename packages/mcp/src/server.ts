@@ -16,7 +16,7 @@ import {
   type WireEra,
 } from "./adapter.js";
 import { emitterCatalogue, NO_EMITTERS } from "./emitters.js";
-import { isSchemaKind, jsonSchemaFor, SCHEMA_KINDS } from "./jsonschema.js";
+import { isSchemaKind, jsonSchemaFor, SCHEMA_KINDS, toolJsonSchema } from "./jsonschema.js";
 import { type Logger, silentLogger } from "./log.js";
 import type { RootsPolicy } from "./roots.js";
 import { listStored, loadApplied, loadManifest, loadReport, toDigestRef } from "./store.js";
@@ -119,7 +119,7 @@ function errorResult(err: unknown): CallToolResult {
  * MC-19: an argument the declared input schema rejects is a TOOL error carrying a code, like
  * every other failure — not the SDK's plain-text "Input validation error: …" with no
  * `structuredContent`. The SDK's own validation is bypassed on purpose (see
- * {@link toolInputSchema}); this is where the judgement actually happens.
+ * {@link wireSchema}); this is where the judgement actually happens.
  */
 function invalidInputResult(tool: string, err: z.ZodError): CallToolResult {
   const first = err.issues[0];
@@ -145,32 +145,6 @@ function invalidInputResult(tool: string, err: z.ZodError): CallToolResult {
 }
 
 /**
- * MC-19 (S-1421): the schema `registerTool` VALIDATES with, which is deliberately not the schema
- * it ADVERTISES. The SDK turns any input-validation failure into a plain-text tool result
- * ("Input validation error: …") with no `code`, which breaks AXIOM's contract that every failure
- * is one JSON line carrying a closed-enum code. `registerTool` accepts a
- * `StandardSchemaWithJSON`, so this passes every argument through unchanged (the real judgement
- * is in {@link wrapHandler}) while `tools/list` still gets the true JSON Schema from
- * `jsonSchema.input`.
- */
-function toolInputSchema(shape: z.ZodRawShape) {
-  const real = z.object(shape);
-  const asJson =
-    (io: "input" | "output") =>
-    (o: { target: string }): Record<string, unknown> =>
-      z.toJSONSchema(real, { target: o.target as "draft-2020-12", io, unrepresentable: "any" });
-  return {
-    "~standard": {
-      version: 1 as const,
-      vendor: "axiom",
-      /** Pass-through on purpose: {@link wrapHandler} owns the real validation. */
-      validate: (value: unknown) => ({ value }),
-      jsonSchema: { input: asJson("input"), output: asJson("output") },
-    },
-  };
-}
-
-/**
  * MC-2: the error object a failed call returns as its `structuredContent`. Without it the result
  * VIOLATED the `outputSchema` the tool announces (every tool declares a value schema), and a
  * conforming SDK client throws "Structured content does not match the tool's output schema"
@@ -192,13 +166,36 @@ export function toolOutputSchema<T extends z.ZodType>(value: T): z.ZodType {
 }
 
 /**
+ * MC-19 (S-1421): the schema `registerTool` VALIDATES with, which is deliberately not the schema
+ * it ADVERTISES. The SDK turns any input-validation failure into a plain-text tool result
+ * ("Input validation error: …") with no `code`, which breaks AXIOM's contract that every failure
+ * is one JSON line carrying a closed-enum code. `registerTool` accepts a
+ * `StandardSchemaWithJSON`, so this passes every argument through unchanged (the real judgement
+ * is in {@link wrapHandler}) while `tools/list` still gets the true JSON Schema.
+ *
+ * MC-17: the advertised half is rendered by {@link toolJsonSchema}, the SAME function `spec.ts`
+ * uses, so the wire and the committed spec cannot drift — and neither carries a `$ref`.
+ */
+function wireSchema(render: () => Record<string, unknown>) {
+  return {
+    "~standard": {
+      version: 1 as const,
+      vendor: "axiom",
+      /** Pass-through on purpose: {@link wrapHandler} owns the real validation. */
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: { input: render, output: render },
+    },
+  };
+}
+
+/**
  * Wrap a tool handler: never throws; AxiomError → isError result with the closed code. With
  * `server`, each call gets an elicitation seam bound to its request context (S-1206); a pending
  * human confirmation is returned as the SDK's `input_required` result.
  */
 export function wrapHandler(def: AnyToolDef, ctx: ToolContext, server?: McpServer) {
   // MC-19: the ONE place an input is judged. The SDK's own validation is a pass-through (see
-  // `toolInputSchema`), so a rejected argument reaches here and answers `ERR_INVALID_INPUT`.
+  // `wireSchema`), so a rejected argument reaches here and answers `ERR_INVALID_INPUT`.
   const inputSchema = z.object(def.inputSchema);
   return async (input: unknown, extra?: unknown): Promise<CallToolResult | InputRequiredResult> => {
     const callCtx: ToolContext =
@@ -280,11 +277,12 @@ export function createServer(policy: RootsPolicy, opts: CreateServerOptions = {}
         title: def.title,
         description: def.description,
         // SDK v2 wants Standard Schema objects; the raw-shape overload is deprecated and would
-        // wrap with the SDK's bundled zod. `toolInputSchema` validates permissively (MC-19,
-        // `wrapHandler` does the real judging) but still reports OUR zod's JSON Schema, so the
-        // `.describe()` docs and the true shape survive on the wire.
-        inputSchema: toolInputSchema(def.inputSchema),
-        outputSchema: toolOutputSchema(def.outputSchema),
+        // wrap with the SDK's bundled zod. `wireSchema` validates permissively (MC-19 —
+        // `wrapHandler` does the real judging) but advertises OUR zod's JSON Schema through
+        // `toolJsonSchema`, so the `.describe()` docs, the true shape and the `$ref`-free form
+        // all survive on the wire (MC-17).
+        inputSchema: wireSchema(() => toolJsonSchema(z.object(def.inputSchema))),
+        outputSchema: wireSchema(() => toolJsonSchema(toolOutputSchema(def.outputSchema))),
         annotations: { title: def.title, ...def.annotations },
         ...(def.meta === undefined ? {} : { _meta: { ...def.meta } }),
       },
