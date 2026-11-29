@@ -481,6 +481,10 @@ the two:
 - each `session/request_permission` is judged by the in-process gate (one payload per target:
   `diff` paths, `locations`, a path in `rawInput`; `execute` → the shell scan; the session `cwd`
   is learned from `session/new` / `session/load`);
+- a permission request that carries nothing but a `toolCallId` is judged with the facts the
+  session already announced for that call in its `session/update` notifications (ACP's own
+  example sends only the id; without this the request had no target and every call was allowed);
+- the session `cwd` is also learned from `session/resume`;
 - the agent's OWN client requests are judged too: `fs/write_text_file` as `Write` (path and
   content) and `terminal/create` as `Bash` (the command line), because ACP defines no hook for
   its `fs/*` / `terminal/*` methods and an agent could otherwise write or execute wherever the

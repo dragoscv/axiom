@@ -17,5 +17,8 @@ AXIOM 4.0 — the outcome of reality check #2 (three weeks of field use after 3.
 - `acp-proxy` also judges the agent's own client requests — `fs/write_text_file` as `Write` and
   `terminal/create` as `Bash` — and answers a denied one to the agent with a JSON-RPC error
   instead of forwarding it.
+- `acp-proxy` remembers the tool calls a session announces in its `session/update` notifications:
+  ACP's example sends only a `toolCallId` in the permission request, which previously meant "no
+  target, allow". `session/resume` is now a `cwd` source too.
 
 `apiVersion` stays `axiom.codai.ro/v3`. See `MIGRATION.md` for the 3 → 4 behaviour table.

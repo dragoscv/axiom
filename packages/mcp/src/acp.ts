@@ -239,6 +239,32 @@ function pick(
 }
 
 /**
+ * MC-11: ACP's own example sends a permission request whose `toolCall` carries only
+ * `toolCallId` — the kind, locations, content and rawInput arrive earlier in `session/update`
+ * notifications. Judging the request alone therefore saw NO target and allowed everything. Merge
+ * what the session announced, letting the request override it where it does say something.
+ */
+export function mergeTrackedToolCall(
+  known: AcpToolCall | undefined,
+  req: AcpToolCall,
+): AcpToolCall {
+  if (known === undefined) return req;
+  const merged: AcpToolCall = { ...known, ...req };
+  if (merged.toolCallId === undefined && known.toolCallId !== undefined) {
+    merged.toolCallId = known.toolCallId;
+  }
+  if (merged.name == null && known.name != null) merged.name = known.name;
+  if (merged.title === undefined && known.title !== undefined) merged.title = known.title;
+  if (merged.kind === undefined && known.kind !== undefined) merged.kind = known.kind;
+  if (merged.locations == null && known.locations != null) merged.locations = known.locations;
+  if (merged.rawInput === undefined && known.rawInput !== undefined) {
+    merged.rawInput = known.rawInput;
+  }
+  if (merged.content == null && known.content != null) merged.content = known.content;
+  return merged;
+}
+
+/**
  * Judge one `session/request_permission`. Allow → the `allow_once` option (never `allow_always`
  * on the user's behalf); deny (or ask) → `reject_once`, else `reject_always`, else `cancelled`.
  * A gate that throws is a deny (fail closed).
@@ -314,6 +340,8 @@ const idKey = (id: unknown): string => JSON.stringify(id);
 export async function runAcpProxy(opts: AcpProxyOptions): Promise<void> {
   const sessionCwd = new Map<string, string>();
   const pendingNew = new Map<string, string>();
+  /** MC-11: what `session/update` announced per `toolCallId`, so a thin permission request is judged. */
+  const toolCalls = new Map<string, AcpToolCall>();
   const decide =
     opts.decide ??
     ((req: AcpPermissionRequest, cwd: string) =>
@@ -345,7 +373,7 @@ export async function runAcpProxy(opts: AcpProxyOptions): Promise<void> {
       ) {
         pendingNew.set(idKey(msg.id), params.cwd);
       } else if (
-        msg?.method === "session/load" &&
+        (msg?.method === "session/load" || msg?.method === "session/resume") &&
         typeof params?.sessionId === "string" &&
         typeof params.cwd === "string"
       ) {
@@ -368,8 +396,35 @@ export async function runAcpProxy(opts: AcpProxyOptions): Promise<void> {
         }
       }
       const params = asRecord(msg?.params);
+      // MC-11: ACP announces tool calls with `session/update` notifications, and its permission
+      // request may then carry nothing but the `toolCallId`. Keep the announced facts.
+      if (msg?.method === "session/update" && params !== undefined) {
+        const u = asRecord(params.update);
+        if (u !== undefined && typeof u.toolCallId === "string") {
+          const prev = toolCalls.get(u.toolCallId) ?? { toolCallId: u.toolCallId };
+          const next: AcpToolCall = { ...prev };
+          if (typeof u.title === "string") next.title = u.title;
+          if (typeof u.name === "string") next.name = u.name;
+          if (typeof u.kind === "string") next.kind = u.kind;
+          if (Array.isArray(u.locations)) {
+            next.locations = u.locations as NonNullable<AcpToolCall["locations"]>;
+          }
+          if (u.rawInput !== undefined) next.rawInput = u.rawInput;
+          if (Array.isArray(u.content)) next.content = u.content;
+          toolCalls.set(u.toolCallId, next);
+        }
+      }
       if (msg?.method === "session/request_permission" && msg.id !== undefined && params) {
-        const req = params as unknown as AcpPermissionRequest;
+        // MC-11: remember what the session announced about each tool call before judging one.
+        const raw = params as unknown as AcpPermissionRequest;
+        const known =
+          typeof raw.toolCall?.toolCallId === "string"
+            ? toolCalls.get(raw.toolCall.toolCallId)
+            : undefined;
+        const req: AcpPermissionRequest = {
+          ...raw,
+          toolCall: mergeTrackedToolCall(known, raw.toolCall),
+        };
         const cwd =
           (typeof req.sessionId === "string" ? sessionCwd.get(req.sessionId) : undefined) ??
           opts.root;

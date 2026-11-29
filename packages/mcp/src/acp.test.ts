@@ -9,6 +9,7 @@ import {
   acpClientGatePayloads,
   acpPermissionDecision,
   acpToGatePayloads,
+  mergeTrackedToolCall,
   runAcpProxy,
 } from "./acp.js";
 import type { GateOptions, GateResult } from "./gate.js";
@@ -309,6 +310,119 @@ describe("runAcpProxy", () => {
 });
 
 describe("MC-11/12: the proxy gates the agent's own fs/terminal requests", () => {
+  it("MC-11: merges the request over what the session announced, request fields winning", () => {
+    const merged = mergeTrackedToolCall(
+      {
+        toolCallId: "c1",
+        kind: "edit",
+        locations: [{ path: "/r/.env" }],
+        rawInput: { path: "/r/.env" },
+      },
+      { toolCallId: "c1", title: "Edit file" },
+    );
+    expect(merged.kind).toBe("edit");
+    expect(merged.locations).toEqual([{ path: "/r/.env" }]);
+    expect(merged.title).toBe("Edit file");
+    // A request that says nothing of its own still gets the announced facts.
+    const thin = mergeTrackedToolCall({ toolCallId: "c1", kind: "edit" }, { toolCallId: "c1" });
+    expect(thin.kind).toBe("edit");
+    // No announcement at all -> the request is used unchanged.
+    expect(mergeTrackedToolCall(undefined, { toolCallId: "c9" })).toEqual({ toolCallId: "c9" });
+  });
+
+  it("MC-11: the merged request is denied by the REAL gate, not only by the seam", async () => {
+    const d = await acpPermissionDecision(
+      {
+        sessionId: "S",
+        toolCall: mergeTrackedToolCall(
+          {
+            toolCallId: "c1",
+            kind: "edit",
+            content: [{ type: "diff", path: join(repo.root, ".env"), newText: "X=1" }],
+          },
+          { toolCallId: "c1" },
+        ),
+        options: OPTIONS,
+      },
+      { cwd: repo.root, gate: { home: home.root } },
+    );
+    expect(d.decision).toBe("deny");
+    expect(d.outcome).toEqual({ outcome: "selected", optionId: "no" });
+  });
+
+  it("MC-11: a permission request carrying only toolCallId is still judged and denied", async () => {
+    const clientIn = new PassThrough();
+    const clientOut = new PassThrough();
+    const agentIn = new PassThrough();
+    const agentOut = new PassThrough();
+    const toClient = lines(clientOut);
+    const toAgent = lines(agentOut);
+    const judged: AcpPermissionRequest[] = [];
+    const proxy = runAcpProxy({
+      clientIn,
+      clientOut,
+      agentIn,
+      agentOut,
+      root: repo.root,
+      decide: async (r) => {
+        judged.push(r);
+        return r.toolCall.kind === "edit"
+          ? {
+              outcome: { outcome: "selected", optionId: "no" },
+              decision: "deny",
+              reason: "AXIOM GATE DENY path.deny: .env",
+            }
+          : { outcome: { outcome: "selected", optionId: "yes" }, decision: "allow" };
+      },
+    });
+    clientIn.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: { cwd: repo.root } })}\n`,
+    );
+    agentIn.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { sessionId: "S" } })}\n`);
+    await new Promise((r) => setTimeout(r, 10));
+    // The session announces the call first; the permission request then names only its id — which
+    // is exactly what ACP's own example does, and used to mean "no target, allow".
+    agentIn.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "S",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "c1",
+            kind: "edit",
+            content: [{ type: "diff", path: join(repo.root, ".env"), newText: "X=1" }],
+          },
+        },
+      })}\n`,
+    );
+    agentIn.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "session/request_permission",
+        params: { sessionId: "S", toolCall: { toolCallId: "c1" }, options: OPTIONS },
+      })}\n`,
+    );
+    agentIn.end();
+    clientIn.end();
+    await proxy;
+
+    const answered = toAgent.map(
+      (l) => JSON.parse(l) as { id?: number; result?: { outcome?: { optionId?: string } } },
+    );
+    // The proxy judged the ANNOUNCED call, not the thin request (that is the whole fix).
+    expect(judged).toHaveLength(1);
+    expect(judged[0]?.toolCall.kind).toBe("edit");
+    expect(judged[0]?.toolCall.content).toEqual([
+      { type: "diff", path: join(repo.root, ".env"), newText: "X=1" },
+    ]);
+    // Denied in-process, with the reject option: the client never sees the request.
+    expect(answered.find((m) => m.id === 7)?.result?.outcome?.optionId).toBe("no");
+    expect(toClient.some((l) => l.includes('"id":7'))).toBe(false);
+  });
+
   it("maps fs/write_text_file → Write and terminal/create → Bash, and leaves other methods alone", () => {
     expect(
       acpClientGatePayloads(
