@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -34,6 +34,35 @@ async function exists(p: string): Promise<boolean> {
 }
 
 describe("axiom setup off / on / remove (S-1417)", () => {
+  it("unwires a root reached through an alias of the real path (CI: RUNNER~1, /var)", async () => {
+    const root = await newRoot();
+    await mkdir(join(root, ".github", "hooks"), { recursive: true });
+    const file = join(root, ".github", "hooks", "axiom-gate.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        hooks: {
+          preToolUse: [
+            { matcher: "Write", hooks: [{ type: "command", command: "axiom gate --stdin" }] },
+          ],
+        },
+      }),
+      "utf8",
+    );
+    // The root as the shell sees it when it is a symlink/junction (or a Windows 8.3 short name):
+    // `resolveContained` compares REAL paths, so writing through the alias was refused as an
+    // escape and `setup off` failed with ERR_CONTAINMENT on every hosted runner.
+    const alias = await mkdtemp(join(tmpdir(), "axiom-toggle-alias-"));
+    roots.push(alias);
+    await rm(alias, { recursive: true, force: true });
+    await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
+
+    const { out, io } = collector();
+    expect(await setupToggleMain("off", ["--root", alias], io)).toBe(0);
+    expect(out.join("\n")).toContain("removed 1 axiom hook entry");
+    expect(await readFile(file, "utf8")).not.toContain("axiom gate");
+  });
+
   it("off strips the gate entry and keeps every other hook entry", async () => {
     const root = await newRoot();
     await mkdir(join(root, ".github", "hooks"), { recursive: true });

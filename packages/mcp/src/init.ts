@@ -1316,7 +1316,18 @@ export async function unwire(
   root: string,
   opts: { dryRun?: boolean; mcp?: boolean; policy?: boolean } = {},
 ): Promise<UnwireResult> {
-  const w = new Writer(root, false, opts.dryRun ?? false);
+  // realpath first, exactly like `runInit` / `runManaged`: every write below goes through
+  // `resolveContained`, which compares REAL paths, so a root reached through a symlink, a junction
+  // or a Windows 8.3 alias (CI: `RUNNER~1`) had each legitimate write refused as an escape
+  // (ERR_CONTAINMENT). A root that does not exist keeps its raw path: there is nothing to unwire.
+  const abs = path.resolve(root);
+  const real = (await stat(abs).then(
+    (s) => s.isDirectory(),
+    () => false,
+  ))
+    ? await realDir(abs, "ERR_ROOT_NOT_DIR")
+    : abs;
+  const w = new Writer(real, false, opts.dryRun ?? false);
   for (const rel of HOOK_MERGE_FILES) await w.upgradeJson(rel, stripHookEntries);
   for (const rel of HOOK_OWNED_FILES) await w.removeOwned(rel);
   if (opts.mcp === true) for (const rel of MCP_MERGE_FILES) await w.upgradeJson(rel, stripAxiomMcp);

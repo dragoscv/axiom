@@ -62,6 +62,8 @@ jobs:
     # first-party SAST. The reusable workflow checks out, scans the lockfiles, uploads SARIF to the
     # Security tab and fails the job when it finds a known vulnerability. The scanner action itself
     # is reached through this workflow, which pins its own checkout and upload steps to SHAs.
+    # `scan-args` must use the v2 flag set: the v1 `--skip-git` was removed, and passing it made the
+    # scanner print its help and exit 1 without writing `results.json`, so nothing was ever scanned.
     name: OSV-Scanner
     permissions:
       actions: read
@@ -71,5 +73,4 @@ jobs:
     with:
       scan-args: |-
         -r
-        --skip-git
         ./
