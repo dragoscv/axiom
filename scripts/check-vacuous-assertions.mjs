@@ -161,6 +161,12 @@ for (const [file, caps] of LEGACY_ALLOW) {
   }
 }
 
+// A guard that scans nothing is vacuous: "0 tests in 0 files" must fail, not pass. This is the
+// failure mode the guard exists to catch (a walk() that silently matched nothing after a layout
+// change) applied to itself.
+if (files === 0) problems.push("no *.test.ts under packages/*/src — guard would be vacuous");
+if (tests === 0) problems.push("no it()/test() blocks found — guard would be vacuous");
+
 report("vacuous-assertions", problems, {
   notes: [
     `${tests} tests in ${files} files`,

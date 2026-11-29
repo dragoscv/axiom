@@ -56,3 +56,20 @@ jobs:
         uses: github/codeql-action/analyze@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           category: /language:${{ matrix.language }}
+
+  osv-scanner:
+    # Dependency (software-composition) scanning with the OSV.dev database, next to CodeQL's
+    # first-party SAST. The reusable workflow checks out, scans the lockfiles, uploads SARIF to the
+    # Security tab and fails the job when it finds a known vulnerability. The scanner action itself
+    # is reached through this workflow, which pins its own checkout and upload steps to SHAs.
+    name: OSV-Scanner
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      scan-args: |-
+        -r
+        --skip-git
+        ./

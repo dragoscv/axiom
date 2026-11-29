@@ -91,6 +91,18 @@ export function stripStringsAndComments(src) {
     .replace(/'(?:[^'\\\n]|\\.)*'/g, "''");
 }
 
+/**
+ * Remove comments only, preserving string literals and line numbers: a block or
+ * line comment is blanked to spaces, newlines inside a block comment are kept.
+ * For guards that must inspect string CONTENT (an `npx -y @codai/axiom-mcp@2`
+ * written into a config) but must not fire on prose in a doc comment.
+ */
+export function stripComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+}
+
 /** Line number (1-based) of a character offset. */
 export function lineOf(src, index) {
   let line = 1;
