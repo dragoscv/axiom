@@ -596,6 +596,21 @@ describe("gate: decisions", () => {
       expect((await runGate(sh("git reset --hard HEAD~1"), opts())).decision).toBe("deny");
       expect((await runGate(sh("git reset --soft HEAD~1"), opts())).decision).toBe("allow");
     });
+
+    it("a hard code wins over an earlier soft match, never evaluation order (`profile.hard`)", async () => {
+      // `git stash drop` matches TWO rules: `house.stashDrop` first, `house.stashBare` second. With
+      // `house.stashBare` in `hard` the gate must answer the HARD verdict, even in warn mode, where
+      // the first (relaxable) verdict alone would have been relaxed to an allow. Picking
+      // `blocking[0]` instead (the mutant) lets an earlier soft rule shadow the hard one.
+      const prof = join(repo.root, "hard-first.json");
+      await writeFile(
+        prof,
+        JSON.stringify({ mode: "warn", hard: ["house.stashBare"], commands: { pack: "house" } }),
+      );
+      const r = await runGate(sh("git stash drop"), { ...opts(), profilePath: prof });
+      expect(r.decision).toBe("deny");
+      expect(r.code).toBe("house.stashBare");
+    });
   });
 
   describe("root discovery (sub-directory cwd)", () => {
