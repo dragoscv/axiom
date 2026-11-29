@@ -15,6 +15,7 @@ import {
   cmdAttest,
   cmdCheck,
   cmdCompile,
+  cmdDemoIncidents,
   cmdDiff,
   cmdDoctor,
   cmdEmitters,
@@ -25,6 +26,7 @@ import {
   cmdInit,
   cmdJournalSessions,
   cmdKeygen,
+  cmdLicenses,
   cmdLog,
   cmdMcp,
   cmdMigrate,
@@ -1057,6 +1059,35 @@ export const COMMANDS: readonly CommandDef[] = [
     options: [],
     examples: ["axiom schema Plan"],
     run: (a) => cmdSchema(a),
+  },
+  {
+    path: ["licenses"],
+    summary: "AXIOM's own licence and the third-party notices bundled into the build",
+    usage: "axiom licenses [--root <dir>] [--notices <file>] [--json]",
+    options: [
+      rootCwd,
+      {
+        name: "notices",
+        type: "string",
+        arg: "<file>",
+        description: "path to a THIRD_PARTY_NOTICES.md (default: next to the running build)",
+      },
+      jsonOpt,
+    ],
+    examples: ["axiom licenses", "axiom licenses --json"],
+    run: (a) => cmdLicenses(a),
+  },
+  {
+    path: ["demo", "incidents"],
+    summary: "the real field incidents AXIOM was built from, and the rule that catches each",
+    usage: "axiom demo incidents [--id <ID>] [--list] [--json]",
+    options: [
+      { name: "id", type: "string", arg: "<ID>", description: "show one incident by id" },
+      { name: "list", type: "boolean", description: "list the incident ids only" },
+      jsonOpt,
+    ],
+    examples: ["axiom demo incidents", "axiom demo incidents --id OPS-2"],
+    run: (a) => cmdDemoIncidents(a),
   },
 ];
 

@@ -142,6 +142,8 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom snapshot diff` | `snapshot-diff` | compare two RepoSnapshot files: added, removed, changed |
 | `axiom gc` | - | CAS garbage collection + expired undo logs (CLI only) |
 | `axiom schema` | - | print the JSON Schema of one wire type |
+| `axiom licenses` | - | AXIOM's own licence and the third-party notices bundled into the build |
+| `axiom demo incidents` | - | the real field incidents AXIOM was built from, and the rule that catches each |
 
 ## `plan`
 
@@ -1332,4 +1334,50 @@ axiom schema Plan
 <!-- notes:schema -->
 Print the JSON Schema (draft 2020-12, generated from the Zod source) for one wire type. Also served
 as `axiom://schema/<Kind>`.
+<!-- /notes -->
+
+## `licenses`
+
+AXIOM's own licence and the third-party notices bundled into the build.
+
+```
+axiom licenses [--root <dir>] [--notices <file>] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--notices <file>` | - | path to a THIRD_PARTY_NOTICES.md (default: next to the running build) |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom licenses
+axiom licenses --json
+```
+
+<!-- notes:licenses -->
+<!-- /notes -->
+
+## `demo`
+
+### `axiom demo incidents`
+
+the real field incidents AXIOM was built from, and the rule that catches each.
+
+```
+axiom demo incidents [--id <ID>] [--list] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--id <ID>` | - | show one incident by id |
+| `--list` | - | list the incident ids only |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom demo incidents
+axiom demo incidents --id OPS-2
+```
+
+<!-- notes:demo incidents -->
 <!-- /notes -->

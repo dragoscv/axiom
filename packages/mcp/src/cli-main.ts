@@ -745,6 +745,14 @@ export async function cmdJournalSessions(argv: string[]): Promise<number> {
   return (await import("./undo.js")).journalSessionsMain(argv, cliIo);
 }
 
+export async function cmdLicenses(argv: string[]): Promise<number> {
+  return (await import("./licenses.js")).licensesMain(argv, cliIo);
+}
+
+export async function cmdDemoIncidents(argv: string[]): Promise<number> {
+  return (await import("./demo.js")).demoMain(argv, cliIo);
+}
+
 export async function cmdPin(argv: string[]): Promise<number> {
   return (await import("./v3-lazy.js")).pinMain(argv, cliIo);
 }
