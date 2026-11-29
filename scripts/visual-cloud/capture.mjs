@@ -37,6 +37,8 @@ const PAGES = [
   "/reference/profiles/",
   "/integration/vscode/",
   "/integration/harnesses/",
+  "/privacy/",
+  "/licences/",
   "/this-page-does-not-exist-axiom-visual/",
 ];
 const VIEWPORTS = [
@@ -47,6 +49,33 @@ const VIEWPORTS = [
 const THEMES = ["light", "dark"];
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
 const AXE_VIEWPORT = "1440x900";
+
+// SITE capture targets derived from the design audit (S-1425 in PLAN.md,
+// docs/research/2026-11-11-reality-check-2.md "design" row). Each entry names
+// the audit finding and the capture that proves it, so report.json can be read
+// against the audit row by row instead of by comparing PNGs by eye. The main
+// viewport/theme loop already covers the pages; the two extra passes below
+// (forced-colors and no-JS) cover the findings the default pass cannot.
+const DESIGN_TARGETS = [
+  { finding: "hero SVG labels", capture: "1440x900-<theme>-home + urnav-hero" },
+  { finding: "search placeholder", capture: "<vp>-<theme>-search-open" },
+  { finding: "mobile Cancel", capture: "390x844-<theme>-mobile-menu-open" },
+  { finding: "link underline", capture: "1440x900-<theme>-guides__apply + guides__undo" },
+  { finding: "aside links", capture: "1440x900-<theme>-reference__cli (sidebar visible)" },
+  { finding: "OG text", capture: "assets/brand/og-image.svg (built, not a page)" },
+  { finding: "mobile hero", capture: "390x844-<theme>-home" },
+  { finding: "scrollable diagrams", capture: "1440x900-<theme>-concepts__pipeline (mermaid)" },
+  { finding: "per-theme theme-color", capture: "report.json pages[].status + source meta" },
+  { finding: "custom 404", capture: "<vp>-<theme>-this-page-does-not-exist-axiom-visual" },
+  { finding: "no-JS fallbacks", capture: "design-nojs-1440x900-<theme>-*" },
+  { finding: "forced-colors rules", capture: "design-forced-colors-1440x900-<theme>-*" },
+  {
+    finding: "brand kit (dark mark, small mark, icons)",
+    capture: "assets/brand/* (built, not a page)",
+  },
+  { finding: "privacy and licences pages", capture: "<vp>-<theme>-privacy + licences" },
+];
+const DESIGN_PAGES = ["/", "/privacy/", "/licences/", "/this-page-does-not-exist-axiom-visual/"];
 
 const url = (p) => new URL(p.replace(/^\//, ""), BASE).href;
 const slug = (p) => (p === "/" ? "home" : p.replace(/^\/|\/$/g, "").replace(/\//g, "__"));
@@ -136,6 +165,45 @@ async function axe(page, path, theme, status) {
 }
 
 const browser = await chromium.launch();
+const designCaptures = [];
+/** One extra pass for a design-audit finding: forced-colors or no-JS. */
+async function designCapture(name, path, theme, { forcedColors = false, javaScript = true } = {}) {
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    colorScheme: theme,
+    reducedMotion: "reduce",
+    forcedColors: forcedColors ? "active" : "none",
+    javaScriptEnabled: javaScript,
+  });
+  await ctx.addInitScript((t) => {
+    try {
+      localStorage.setItem("starlight-theme", t);
+    } catch {
+      /* storage blocked */
+    }
+  }, theme);
+  try {
+    const page = await ctx.newPage();
+    await page.goto(url(path), {
+      waitUntil: javaScript ? "networkidle" : "load",
+      timeout: 45_000,
+    });
+    await page.evaluate(() => document.fonts?.ready).catch(() => {});
+    await page.screenshot({
+      path: join(SHOTS, `${name}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+    report.screenshots.push(`${name}.png`);
+    designCaptures.push({ name, path, theme, forcedColors, javaScript });
+    log(`shot ${name}`);
+  } catch (e) {
+    report.errors.push({ where: name, what: String(e?.message ?? e).split("\n")[0] });
+    log(`FAIL ${name}: ${String(e?.message ?? e).split("\n")[0]}`);
+  } finally {
+    await ctx.close();
+  }
+}
 try {
   for (const vp of VIEWPORTS) {
     for (const theme of THEMES) {
@@ -210,6 +278,18 @@ try {
       await ctx.close();
     }
   }
+
+  // Design-audit passes (S-1425): forced-colors and no-JS on the pages the audit
+  // names, at the axe viewport only (the full loop already covers normal modes).
+  for (const theme of THEMES) {
+    for (const path of DESIGN_PAGES) {
+      const s = slug(path);
+      await designCapture(`design-forced-colors-1440x900-${theme}-${s}`, path, theme, {
+        forcedColors: true,
+      });
+      await designCapture(`design-nojs-1440x900-${theme}-${s}`, path, theme, { javaScript: false });
+    }
+  }
 } finally {
   await browser.close();
 }
@@ -237,6 +317,8 @@ report.summary = {
     .sort((a, b) => b.pages - a.pages || b.nodes - a.nodes)
     .slice(0, 10),
 };
+// The design-audit target set (S-1425) and the extra passes that prove it.
+report.designTargets = { findings: DESIGN_TARGETS, captures: designCaptures };
 report.finishedAt = new Date().toISOString();
 writeFileSync(join(OUT, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
 
@@ -245,10 +327,10 @@ const md = [
   `# AXIOM docs visual + axe summary`,
   "",
   `Base: ${BASE}  `,
-  `Run: ${report.startedAt} → ${report.finishedAt}  `,
-  `Screenshots: ${report.screenshots.length} · capture errors: ${report.errors.length} · axe runs: ${report.pages.length} (${AXE_TAGS.join(", ")} @ ${AXE_VIEWPORT})`,
+  `Run: ${report.startedAt} -> ${report.finishedAt}  `,
+  `Screenshots: ${report.screenshots.length} | capture errors: ${report.errors.length} | axe runs: ${report.pages.length} (${AXE_TAGS.join(", ")} @ ${AXE_VIEWPORT})`,
   "",
-  `## Violations by impact (rule × page)`,
+  `## Violations by impact (rule x page)`,
   "",
   ...IMPACTS.map((i) => `- ${i}: ${totals[i] ?? 0}`),
   "",
@@ -273,6 +355,15 @@ const md = [
   `## Capture errors`,
   "",
   ...(report.errors.length ? report.errors.map((e) => `- ${e.where}: ${e.what}`) : ["none"]),
+  "",
+  `## Design-audit targets (S-1425)`,
+  "",
+  `Each finding maps to the capture that proves it; the extra ".png" passes are`,
+  `"design-forced-colors-..." and "design-nojs-..." (${designCaptures.length} extra screenshots).`,
+  "",
+  `| finding | capture |`,
+  `|---|---|`,
+  ...DESIGN_TARGETS.map((t) => `| ${t.finding} | ${t.capture} |`),
   "",
 ];
 writeFileSync(join(OUT, "summary.md"), md.join("\n"));

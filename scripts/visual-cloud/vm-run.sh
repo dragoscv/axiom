@@ -3,10 +3,13 @@
 # Boots from brivio's image family `brivio-e2e-runner` (Node, Playwright OS deps, gcloud).
 #
 # Contract — everything under gs://<bucket>/axiom/runs/<id>/:
-#   in:  config.env (BASE_URL, PW_VERSION, AXE_VERSION, SERVE_VERSION), capture.mjs, site.tgz (optional)
+#   in:  config.env (BASE_URL, PW_VERSION, AXE_VERSION, SERVE_VERSION, VSIX_NAME),
+#        capture.mjs, capture-vsix.mjs, site.tgz (optional), extension.vsix (optional)
 #   out: log (streamed every 15 s), results.tgz, meta.json, exit-code (written LAST)
 # The VM deletes itself in the EXIT trap; run.mjs also deletes it in `finally`
 # and --max-run-duration is the backstop.
+# Boots from the DEDICATED `axiom-visual-runner` image (S-1424), which carries
+# code-server in addition to Node/Playwright — that is what makes `--vsix` work.
 set -uo pipefail
 
 md() { curl -fsS -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/$1"; }
@@ -44,6 +47,7 @@ phase boot
 mkdir -p "$W/out" && cd "$W"
 gcloud storage cp -q "$RUN/config.env" "$W/config.env" || exit 1
 gcloud storage cp -q "$RUN/capture.mjs" "$W/capture.mjs" || exit 1
+gcloud storage cp -q "$RUN/capture-vsix.mjs" "$W/capture-vsix.mjs" 2>/dev/null || true
 set -a; . "$W/config.env"; set +a
 node --version
 
@@ -69,4 +73,15 @@ phase install
 echo "capturing $BASE_URL"
 node capture.mjs --base "$BASE_URL" --out "$W/out"; echo $? > /tmp/cap-exit
 phase captured
+
+# VS Code extension capture (--vsix). Needs code-server from the image.
+if [ -n "${VSIX_NAME:-}" ]; then
+  command -v code-server >/dev/null || { echo "code-server is not on PATH - bake the axiom-visual-runner image (bake-image.ps1)"; exit 1; }
+  gcloud storage cp -q "$RUN/extension.vsix" "$W/extension.vsix" || { echo "extension.vsix missing from the run prefix"; exit 1; }
+  echo "capturing VS Code extension $VSIX_NAME"
+  node capture-vsix.mjs --vsix "$W/extension.vsix" --out "$W/out"
+  # A missing extension surface is a finding, not a fatal error: keep the site exit code.
+  [ -f /tmp/cap-exit ] && [ "$(cat /tmp/cap-exit)" = "0" ] || echo "1" > /tmp/cap-exit
+  phase vsix
+fi
 exit 0
