@@ -40,9 +40,9 @@
           },
           "backup": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 1024,
-            "description": "Relative POSIX path, NFC, no reserved names"
+            "minLength": 15,
+            "maxLength": 2048,
+            "description": "Relative POSIX path under .axiom/backup/ (own length cap)"
           },
           "preImage": {
             "anyOf": [
