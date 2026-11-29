@@ -25,6 +25,10 @@
   --ax-seal-deep: #9a3412;
   --ax-seal-tint: #fde8dc;
   --ax-on-seal: #fff;
+    /* Link + underline are one token pair: the underline must read as a link cue at >= 3:1
+      (non-text contrast) and the text itself at >= 4.5:1, so both use the deep seal on paper. */
+    --ax-link: #9a3412;
+    --ax-link-underline: #9a3412;
   --ax-grid: rgb(28 25 23 / 0.06);
   --ax-shadow: rgb(28 25 23 / 0.12);
 
@@ -59,6 +63,9 @@
   --ax-seal-tint: #3a2117;
   /* White on the bright dark-mode seal is 2.96:1; dark ink is 5.99 (hover on seal-deep 8.92). */
   --ax-on-seal: #17181c;
+  /* Bright seal reads at >= 4.5:1 on the slate paper; the underline matches it (>= 3:1). */
+  --ax-link: #f0703d;
+  --ax-link-underline: #f0703d;
   --ax-grid: rgb(243 239 230 / 0.05);
   --ax-shadow: rgb(0 0 0 / 0.4);
 
@@ -227,7 +234,10 @@ pre.mermaid,
   height: auto;
 }
 /* Edge labels: mermaid's theme paints them low-contrast on our paper (axe color-contrast). */
-:root[data-theme="light"] .starlight-aside a {
+.starlight-aside a {
+  /* Asides sit on a light tint in light mode (Starlight -low at L 90%) and a dark tint in dark
+     mode (L 22%). The bright seal in the link token is only 3.9:1 on the dark tint, so asides
+     use seal-deep in BOTH themes (>= 5.7:1 on every variant). See scripts/check-contrast.mjs. */
   color: var(--ax-seal-deep);
 }
 .mermaid .edgeLabel,
@@ -240,9 +250,15 @@ pre.mermaid,
 
 /* ---- Content polish -------------------------------------------------------------- */
 .sl-markdown-content a:not(:where(.not-content *)) {
-  color: var(--ax-seal);
-  text-decoration-color: color-mix(in srgb, var(--ax-seal) 40%, transparent);
-  text-underline-offset: 0.15em;
+  color: var(--ax-link);
+  /* A solid high-contrast underline, not a 40% tint: WCAG 1.4.1 link distinguishability and
+     non-text contrast (>= 3:1) both depend on the line being visible, not just the colour. */
+  text-decoration-color: var(--ax-link-underline);
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.18em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+  text-decoration-thickness: 0.14em;
 }
 .sl-markdown-content code:not(:where(.not-content *)) {
   border-radius: 0.25rem;
@@ -299,7 +315,9 @@ pre.mermaid,
   stroke: var(--ax-seal);
 }
 .ax-pipeline .node.seal text {
-  fill: var(--ax-seal);
+  /* Seal on the paper-2 node is 4.44:1 in light (below 4.5): use the theme link token,
+     which is seal-deep in light and the bright seal in dark. */
+  fill: var(--ax-link);
 }
 .ax-pipeline .node:nth-of-type(1) { animation-delay: 0.25s; }
 .ax-pipeline .node:nth-of-type(2) { animation-delay: 0.55s; }
@@ -307,7 +325,8 @@ pre.mermaid,
 .ax-pipeline .node:nth-of-type(4) { animation-delay: 1.15s; }
 .ax-pipeline .node:nth-of-type(5) { animation-delay: 1.45s; }
 .ax-pipeline .caption {
-  fill: var(--sl-color-gray-3);
+  /* 11px caption text is body copy: >= 4.5:1, so gray-2, never the faint gray-3. */
+  fill: var(--sl-color-gray-2);
   font-size: 11px;
   opacity: 0;
   animation: ax-fade 0.6s ease 1.7s forwards;
@@ -317,4 +336,83 @@ pre.mermaid,
 @media (prefers-reduced-motion: reduce) {
   .ax-pipeline .line { stroke-dashoffset: 0; animation: none; }
   .ax-pipeline .node, .ax-pipeline .caption { opacity: 1; animation: none; }
+}
+
+/* ---- No-JS fallback ---------------------------------------------------------------- */
+/* Shown only when scripting is off (rendered from <noscript>); styled as a plain ledger note. */
+.ax-noscript {
+  border-inline-start: 2px solid var(--ax-seal);
+  padding: 0.5rem 0.9rem;
+  background: var(--ax-paper-2);
+  color: var(--sl-color-gray-2);
+  font-size: 0.95rem;
+}
+
+/* ---- Search: placeholder + mobile Cancel -------------------------------------------- */
+/* Pagefind paints the placeholder with --pagefind-ui-text; force a >= 4.5:1 token at full
+   opacity (a translucent placeholder fails on the paper background). */
+#starlight__search .pagefind-ui__search-input::placeholder {
+  color: var(--sl-color-gray-3);
+  opacity: 1;
+}
+/* The mobile search Cancel button is a text button: the link token keeps it >= 4.5:1 and
+   the underline makes it read as an action rather than a stray word. */
+site-search button[data-close-modal] {
+  color: var(--ax-link);
+  text-decoration: underline;
+  text-decoration-color: var(--ax-link-underline);
+  text-underline-offset: 0.18em;
+}
+
+/* ---- Focus visibility (WCAG 2.2 AA) ------------------------------------------------ */
+:where(a, button, [tabindex], input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--ax-seal);
+  outline-offset: 2px;
+  border-radius: 0.15rem;
+}
+
+/* ---- Mobile hero + scrollable diagrams --------------------------------------------- */
+@media (max-width: 50rem) {
+  [data-has-hero] .hero > img,
+  [data-has-hero] .hero > .hero-html {
+    max-width: min(70vw, 16rem);
+    height: auto;
+  }
+  [data-has-hero] .hero h1 {
+    font-size: clamp(2.75rem, 16vw, 4rem);
+  }
+}
+/* A diagram wider than its column scrolls horizontally and is keyboard-focusable
+   (WCAG 1.4.10 reflow; axe scrollable-region-focusable). astro.config.mjs tags overflowing
+   containers with tabindex + aria-label at runtime. */
+.ax-pipeline {
+  overflow-x: auto;
+}
+.ax-pipeline svg {
+  min-width: 40rem;
+}
+.mermaid {
+  overflow-x: auto;
+}
+
+/* ---- Forced colors / Windows high contrast ----------------------------------------- */
+@media (forced-colors: active) {
+  :root {
+    --ax-seal: Highlight;
+    --ax-seal-deep: Highlight;
+    --ax-link: LinkText;
+    --ax-link-underline: LinkText;
+  }
+  a,
+  .sl-markdown-content a:not(:where(.not-content *)) { color: LinkText; }
+  a:visited,
+  .sl-markdown-content a:visited:not(:where(.not-content *)) { color: VisitedText; }
+  .ax-pipeline .line { stroke: CanvasText; }
+  .ax-pipeline .node rect { fill: Canvas; stroke: CanvasText; }
+  .ax-pipeline .node text,
+  .ax-pipeline .caption { fill: CanvasText; }
+  .ax-pipeline .node.seal rect { stroke: Highlight; }
+  .ax-pipeline .node.seal text { fill: Highlight; }
+  .ax-stamp, .ax-digest { color: CanvasText; border-color: CanvasText; }
+  .card, .sl-link-card { border-color: CanvasText; }
 }

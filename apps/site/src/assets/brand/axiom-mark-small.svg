@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AXIOM">
+  <!--
+    AXIOM mark, small size (favicon, app icon): the 48-tick digest ring is dropped because it
+    turns to mush below ~32 px. Two rings, the gate-A and the keyhole survive at 16 px. Same
+    seal red on warm paper as the full mark, so it stays legible on any tab background.
+  -->
+  <circle cx="32" cy="32" r="31" fill="#fbf7ef"/>
+  <circle cx="32" cy="32" r="30" fill="none" stroke="#c2410c" stroke-width="3"/>
+  <circle cx="32" cy="32" r="21" fill="none" stroke="#c2410c" stroke-width="1.5"/>
+  <g fill="#c2410c">
+    <path d="M21 47 L30 17 h4 L25 47 Z"/>
+    <path d="M43 47 L34 17 h-4 L39 47 Z"/>
+    <rect x="24" y="35" width="16" height="4" rx="0.5"/>
+  </g>
+  <circle cx="32" cy="37" r="1.2" fill="#fbf7ef"/>
+</svg>

@@ -1,0 +1,42 @@
+---
+title: Page not found
+description: That page does not exist on this site.
+template: splash
+editUrl: false
+lastUpdated: false
+prev: false
+next: false
+hero:
+  title: "404"
+  tagline: That page does not exist. It may have moved, or the link may be mistyped.
+  actions:
+    - text: Start here
+      link: /axiom/overview/
+      icon: right-arrow
+    - text: Search the docs
+      link: /axiom/getting-started/quickstart/
+      icon: magnifier
+      variant: secondary
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+The address you followed is not a page on this site. A few places that usually help:
+
+<CardGrid>
+  <Card title="Overview" icon="information">
+    What AXIOM is and the shape of the pipeline. [Open the overview](/axiom/overview/).
+  </Card>
+  <Card title="Quickstart" icon="rocket">
+    Install the gate and see a first deny. [Go to the quickstart](/axiom/getting-started/quickstart/).
+  </Card>
+  <Card title="CLI reference" icon="laptop">
+    Every command and flag. [Open the CLI reference](/axiom/reference/cli/).
+  </Card>
+  <Card title="MCP tools" icon="puzzle">
+    The tool surface an agent calls. [Open the MCP tools](/axiom/reference/mcp-tools/).
+  </Card>
+</CardGrid>
+
+If you expected something here, the source is public: open an issue on
+[GitHub](https://github.com/dragoscv/axiom/issues).
