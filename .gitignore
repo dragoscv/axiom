@@ -39,3 +39,28 @@ packages/conformance/results/
 !.axiom/gate-profile.json
 
 packages/*/THIRD_PARTY_NOTICES.md
+# --- Environment: never commit real values -----------------------------------
+.env
+.env.*
+!.env.example
+# --- Build output ------------------------------------------------------------
+node_modules/
+dist/
+build/
+.next/
+.turbo/
+coverage/
+target/
+.gradle/
+# --- Editor and OS -----------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+# --- Logs and local scratch --------------------------------------------------
+.copilot-tmp/
+.scratch/
