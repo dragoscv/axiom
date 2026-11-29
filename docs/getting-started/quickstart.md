@@ -38,7 +38,7 @@ clients (Zed, …) need no file: run the agent behind `axiom acp-proxy`
 
 | File | Written for | How |
 |---|---|---|
-| `.vscode/mcp.json` | every harness | merged: adds `servers.axiom` (`npx -y @codai/axiom-mcp@2 mcp --root ${workspaceFolder}`), keeps every other server |
+| `.vscode/mcp.json` | every harness | merged: adds `servers.axiom` (`npx -y @codai/axiom-mcp@<major> mcp --root ${workspaceFolder}`), keeps every other server |
 | `.github/hooks/axiom-gate.json` | copilot, vscode | whole file: `preToolUse` → `command` `axiom gate --stdin --format auto`, `bash`/`powershell` the same call with an exit mapping (0/2 pass through, a crash or missing node → 2), `timeoutSec: 15` ([hooks.md](hooks.md#wiring)) |
 | `.claude/settings.json` | claude | merged: appends one `hooks.PreToolUse` entry (`matcher: "Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell"`, `axiom gate --stdin --format claude`, `timeout: 15`, `onFailure: "block"`) and the `PostToolUse` check, keeps the rest |
 | `.codex/hooks.json` + `.codex/config.toml` | codex | merged `PreToolUse` + `PostToolUse` (`--format codex`); `[mcp_servers.axiom]` appended when absent ([harnesses.md § Codex](../integration/harnesses.md#codex)) |
@@ -94,7 +94,7 @@ use their own file and shape — see [harnesses.md](../integration/harnesses.md)
     "axiom": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "${workspaceFolder}"]
+      "args": ["-y", "@codai/axiom-mcp@<major>", "mcp", "--root", "${workspaceFolder}"]
     }
   }
 }

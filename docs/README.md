@@ -6,7 +6,7 @@ AXIOM takes a **Plan** from an agent, compiles it to a canonical content-address
 runs **checks** over the whole change set, and **applies** it with a hash-gated two-phase commit
 that leaves a journal and, optionally, a signed attestation. One npm package — `@codai/axiom-mcp` —
 is an MCP server, a CLI, a PreToolUse hook and a GitHub Action. These pages are the reference for
-3.x; the root [README](../README.md) is the one-page tour, [PLAN.md](../PLAN.md) the canonical
+the current release; the root [README](../README.md) is the one-page tour, [PLAN.md](../PLAN.md) the canonical
 tracker of decisions and stories.
 
 ```mermaid
@@ -23,6 +23,8 @@ flowchart LR
 | Page | Purpose |
 |---|---|
 | [Install](getting-started/install.md) | Every channel — `npx`, global bin, standalone binary, VS Code extension, GitHub Action, MCP Registry — with per-OS notes and how to verify downloads |
+| [Evaluate](getting-started/evaluate.md) | Decide whether to adopt it: what AXIOM is and is not, a half-hour trial, the questions to ask of the output, the costs |
+| [Gate-first quickstart](getting-started/gate-first-quickstart.md) | The five minutes that matter: install, watch the gate refuse a write, ask why, run one transactional apply (executed in CI) |
 | [Quickstart](getting-started/quickstart.md) | The 60-second flow: `mcp.json`, a first Plan, compile → check → apply, what `.axiom/` now contains |
 | [Hooks](getting-started/hooks.md) | `axiom gate --stdin` as a fail-closed PreToolUse hook: contract, wiring, profile file, latency budget |
 
@@ -34,6 +36,7 @@ flowchart LR
 | [Invariants](concepts/invariants.md) | The nine invariants every change must keep, each with what it protects against |
 | [Trust model](concepts/trust-model.md) | Roots allowlist, no `cwd` fallback, fail-closed predicates, signing, anti-rollback, attestation |
 | [CAS](concepts/cas.md) | The per-root content-addressed store and `axiom gc` |
+| [What AXIOM stores](concepts/what-axiom-stores.md) | Every file AXIOM writes (per repo and per user), what is redacted, what is never stored, how to remove it |
 | [Glossary](concepts/glossary.md) | Glossary — gate, guard, hook, bundle, manifest, verdicts and the other terms these pages use |
 
 ## Guides
@@ -48,6 +51,7 @@ flowchart LR
 | [Emitters](guides/emitters.md) | `template` sources: determinism contract, the opt-in `@codai/axiom-emitters-web` catalogue, authoring an emitter |
 | [Migrate](guides/migrate.md) | `axiom setup migrate v1`: lifting a 1.x manifest into a Plan |
 | [Command rules](guides/command-rules.md) | `commands` in the gate policy, the `house` pack, `axiom setup import-guard`, shadow-mode cutover |
+| [Operate the gate](guides/operate-the-gate.md) | Day two: health, policy changes, the warn-to-enforce rollout, the daemon, journal integrity, a silent gate |
 | [Sessions](guides/sessions.md) | Cross-session overwrite detection, blind whole-file overwrite, stale-script guard |
 | [Undo](guides/undo.md) | `axiom journal undo --session`: gate-side pre-images, conflict-aware restore, gc TTL |
 | [Coordination](guides/coordination.md) | File protocol for marks, leases, queue-required commands; git-state facts without spawning git |
@@ -65,6 +69,11 @@ flowchart LR
 | [MCP tools](reference/mcp-tools.md) | The 19 tools (6 in the default `core` set, all with `--tools full`), tasks and chunked plans, resources, transports, `--wire` eras |
 | [Plan format](reference/plan-format.md) | Field-by-field wire types: Plan, Manifest, Profile, CheckReport, ApplyResult, Journal |
 | [Error codes](reference/error-codes.md) | The closed `ERROR_CODES` enum with meaning and raising surface |
+| [Migration 3 to 4](reference/migration-3-to-4.md) | The behaviour that changed between 3.x and 4.0, row by row, and what to do about each |
+| [Compliance mapping](reference/compliance.md) | AXIOM features mapped to SOC 2, ISO 27001, NIST SSDF, EU AI Act and OWASP objectives - evidence, not certification |
+| [Regulatory and export notes](reference/regulatory.md) | Name and affiliation, cryptography and export control, data flow, licensing - with the questions a lawyer owns |
+| [Counts](reference/counts.md) | Tools, predicates, harnesses, verbs, error codes, packs - each with the file that is the source of truth |
+| [npm listing](reference/npm-readme.md) | The README shown on the `@codai/axiom-mcp` npm page |
 | [Profiles](reference/profiles.md) | `.axiom/axiom.json`, built-in `default` / `strict` / `permissive`, `extends`, discovery, the gate policy, migrating old profile files |
 | [`.axm` syntax](reference/axm-syntax.md) | EBNF, semantics, heredocs, canonical form, LSP |
 | [Versioning](reference/versioning.md) | Fixed version group, wire `apiVersion`, what is breaking |

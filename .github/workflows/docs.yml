@@ -1,0 +1,101 @@
+# Docs — the two checks that judge documentation (S-1426):
+#
+#   1. doc-test: the commands the README quickstart and the gate-first quickstart promise are
+#      run against the PACKED `@codai/axiom-mcp` tarball, in a throwaway root and HOME. A
+#      documented command that no longer works fails the job; so does a doc edit that drops a
+#      command the test expects (scripts/doc-test.mjs checks both directions).
+#   2. link-check: the docs site build (Astro + Starlight) runs `starlight-links-validator` and
+#      `check:mermaid`, so a broken internal link or an unparseable diagram fails here. The
+#      dated records under docs/research/ are not published and are exempt.
+#
+# Pull requests are NOT path-filtered: a required status check whose workflow never starts stays
+# "Expected" forever. Pushes to main are filtered to the files that can affect either job.
+name: Docs
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "MIGRATION.md"
+      - "scripts/doc-test.mjs"
+      - "apps/site/**"
+      - "assets/brand/**"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true"
+  COREPACK_ENABLE_STRICT: "0"
+
+jobs:
+  doc-test:
+    name: doc-test (packed tarball)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Setup Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Build first: the tarball ships dist/, and package exports point at dist/.
+      - name: Build
+        run: pnpm build
+
+      - name: Pack @codai/axiom-mcp
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          pnpm --filter @codai/axiom-mcp pack --pack-destination "$RUNNER_TEMP/pack"
+
+      - name: Run the documented first five minutes against the tarball
+        run: |
+          set -euo pipefail
+          tgz=$(ls "$RUNNER_TEMP"/pack/*.tgz | head -n1)
+          echo "tarball: $tgz"
+          node scripts/doc-test.mjs --tarball "$tgz"
+
+  link-check:
+    name: link check (docs site)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Setup Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # `build` runs sync-docs, check:mermaid and astro build; starlight-links-validator fails
+      # the build on any internal link that does not resolve.
+      - name: Build the docs site (links + mermaid)
+        run: pnpm --filter @codai/axiom-site build

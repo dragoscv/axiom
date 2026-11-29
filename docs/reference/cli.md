@@ -457,6 +457,11 @@ axiom journal verify --root . --decisions
 ```
 
 <!-- notes:journal verify -->
+Verify a hash chain. Without `--decisions`, verify the root's apply chain `.axiom/journal/chain.jsonl`
+(the same engine as `axiom plan verify --journal`); with `--decisions`, verify `.axiom/decisions.jsonl`
+and its rotated months. Detects a flipped, removed or reordered line, or a torn tail. Output
+`{ ok, entries, head, firstBad? }`; **exit 0 intact, 1 broken** (the output then also carries
+`code: "ERR_JOURNAL_CHAIN"`). Pin `head` externally to detect tail truncation.
 <!-- /notes -->
 
 ### `axiom journal undo`
@@ -567,6 +572,9 @@ axiom journal replay --session copilot:abc123
 ```
 
 <!-- notes:journal replay -->
+Re-judge the recorded decisions of one session against the current profile (`--profile <file>`
+overrides it) and print what would change. Read-only: nothing is written and the decision journal
+is not modified. `--json` prints the full result object.
 <!-- /notes -->
 
 ### `axiom journal sessions`
@@ -588,6 +596,9 @@ axiom journal sessions --json
 ```
 
 <!-- notes:journal sessions -->
+One row per (agent, session) that has a captured undo snapshot for the root, oldest first:
+`{ session, agentId, first, last, files }`. Take a `session` id from here into
+`axiom journal undo --session <id>`. Needs `"undo": true` in the gate profile.
 <!-- /notes -->
 
 ## `keys`
@@ -782,6 +793,9 @@ axiom hook post --stdin --format claude
 ```
 
 <!-- notes:hook post -->
+The PostToolUse half of the gate: it checks what the tool actually changed after it ran. Same
+payload, formats and options as `axiom hook gate`; the deny document and the exit-code mapping
+follow `--format`. The Plan -> apply re-check at commit is the guarantee; this hook is the seatbelt.
 <!-- /notes -->
 
 ### `axiom hook daemon`
@@ -805,6 +819,11 @@ axiom hook daemon --root E:\gh
 ```
 
 <!-- notes:hook daemon -->
+A resident gate on loopback that answers hooks in a few milliseconds instead of starting a process
+per call. Responses are authenticated (token plus MAC); a client that cannot verify one decides
+in-process, so a broken daemon degrades to the in-process gate rather than to allow. `--root` is
+required and repeatable; `--token-env` names an env var holding a bearer token required on every
+request. Same process as `axiom serve --hook`.
 <!-- /notes -->
 
 ## `setup`
@@ -851,7 +870,7 @@ all under the root, each through the containment check (a symlink/junction segme
 
 | File | When | Content |
 |---|---|---|
-| `.vscode/mcp.json` | always | merges `servers.axiom` (`npx -y @codai/axiom-mcp@2 mcp --root ${workspaceFolder}`) |
+| `.vscode/mcp.json` | always | merges `servers.axiom` (`npx -y @codai/axiom-mcp@<major> mcp --root ${workspaceFolder}`) |
 | `.github/hooks/axiom-gate.json` | copilot or vscode | `preToolUse` hook with `command`/`bash` `axiom gate --stdin --format auto` and `powershell` `axiom.cmd … ; exit $LASTEXITCODE`, `timeoutSec: 15` (an exec-only file from ≤ 2.5.1 is migrated) |
 | `.claude/settings.json` | claude | merges a `hooks.PreToolUse` entry (`Write\|Edit\|MultiEdit\|NotebookEdit` → `axiom gate --stdin`, timeout 5) |
 | `.cursor/hooks.json`, `.cursor/mcp.json` | cursor | `preToolUse` + `beforeShellExecution` → `axiom gate --stdin --format cursor`, `failClosed: true`; `mcpServers.axiom` |
@@ -946,6 +965,9 @@ axiom setup suggest-profile --days 14
 ```
 
 <!-- notes:setup suggest-profile -->
+Reads the decision journal over the window (`--days`, default `7`) and proposes `gate` changes once
+one code has been hit at least `--min` times (default `5`). A **proposal only**: it never writes
+the profile. Review the output, then edit the policy by hand.
 <!-- /notes -->
 
 ### `axiom setup stats`
@@ -1056,6 +1078,10 @@ axiom explain -3 --json
 ```
 
 <!-- notes:explain -->
+Explain one gate decision: the rule id, the profile layer that decided, the matched path or command,
+and the fix. `<id>` accepts `last`, a negative offset (`-3` means three decisions ago) or a decision
+index. This is the verb to reach for when an agent reports a deny it does not understand; the same
+reason is in the deny document and in the decision journal.
 <!-- /notes -->
 
 ## `report`
@@ -1078,6 +1104,9 @@ axiom report --days 30 --out axiom-report.html
 ```
 
 <!-- notes:report -->
+Render a self-contained HTML report of the gate decisions in the window (`--days`, default `7`) to
+`--out <file.html>`: counts by decision and rule, latency, and the recent decisions. No external
+assets, so it opens offline and can be attached to a change request that touched policy.
 <!-- /notes -->
 
 ## `pin`
@@ -1100,6 +1129,9 @@ axiom pin --check
 ```
 
 <!-- notes:pin -->
+Write or check `.axiom/mcp-pins.json` against the MCP server entries in `.vscode/mcp.json`,
+`.cursor/mcp.json` and `.mcp.json`, so a config drifting between machines is detected. `--check`
+compares and exits `1` on drift; without it, the pins are (re)written.
 <!-- /notes -->
 
 ## `acp-proxy`
@@ -1119,6 +1151,9 @@ axiom acp-proxy --root . -- my-agent --acp
 ```
 
 <!-- notes:acp-proxy -->
+Run any ACP client's agent behind AXIOM: the proxy is a stdio ACP server in front of `-- <agent>`,
+and it answers `session/request_permission` with the gate, so a client without a native hook API
+still gets the gate. `--root` is required (no cwd fallback).
 <!-- /notes -->
 
 ## `mcp`

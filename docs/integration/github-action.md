@@ -213,7 +213,7 @@ the manifest digest — the JCS bytes of `bundle.manifest` — as shown in
 when that release is the highest `v<major>.x.y` tag (`git tag -l 'v3.*' --sort=-v:refname`), so a
 late hotfix of an older minor never drags it backwards, and prereleases never move it (D-31,
 S-1322). Each major has its own tag: 3.x releases never touch `@v2`, which stays on the last
-2.x release (2.7.x patches still move it). `@v3` installs `@codai/axiom-mcp@3` by default. For a
+2.x release (2.7.x patches still move it). `@v3` installs `@codai/axiom-mcp@<major>` by default. For a
 reproducible pin use a full tag (`@v3.0.0`) or a commit SHA, and pin `version:` to an exact npm
 version as well:
 
