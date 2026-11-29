@@ -25,6 +25,33 @@ pnpm --filter @codai/axiom-conformance conformance  # standalone run, report in 
 pnpm --filter @codai/axiom-conformance test         # same run under vitest + helper unit tests
 ```
 
+## Hook conformance suite (4.0, D-54)
+
+`src/hook.ts` + `src/hook.test.ts` add the **hook** half of conformance: a table of canned
+PreToolUse payloads — one or more per harness wire format (claude, copilot, vscode, codex,
+cursor, windsurf, kiro, gemini, junie, cline, plus the opencode payload shape over `auto`) —
+driven against the **BUILT** `packages/mcp/dist/cli.js`. Each case names the payload a harness
+sends, the `--format` it is wired with, and the expected decision, exit code and answer-document
+shape:
+
+* **deny** — writing `.env` (the default profile's `path.deny`): the case that must be provable.
+* **ask** — writing `.claude/settings.json` (`self.harnessConfig`); formats without an ask prompt
+   downgrade it to a deny (asserted: `deny-gemini-askglob`).
+* **allow** — a read; a near-miss that proves the gate is not denying everything.
+
+The child is spawned with a **temp root and a temp `HOME`** (`USERPROFILE` + `HOME`). The temp
+HOME matters: a machine whose own `~/.axiom/gate-profile.json` is `mode: warn` / `deny: []` would
+otherwise relax every deny and make the suite vacuous. `run.test.ts` (the server suite over
+`axiom mcp --http`) is unchanged and still runs.
+
+```
+pnpm --filter @codai/axiom-conformance test   # runs both the server and hook suites
+```
+
+Non-vacuity is asserted, not assumed: `hook.test.ts` proves a deny payload **is** denied and then
+flips that case's expectation to `allow` and shows the judge reports a failure on the same real
+output.
+
 ## Baseline
 
 `baseline.yml` lists 22 scenarios that fail **by design** — capabilities AXIOM does not offer
