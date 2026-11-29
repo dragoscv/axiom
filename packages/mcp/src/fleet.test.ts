@@ -194,6 +194,34 @@ describe("axiom setup doctor --fleet (I-1)", () => {
     ).toEqual(["axiom gate --stdin", "axiom gate --stdin --post"]);
   });
 
+  it("gateCommandsOf keeps only the commands a platform's harness would run (S-1427)", () => {
+    const doc = {
+      hooks: {
+        preToolUse: [
+          {
+            command: "axiom gate --stdin --format auto",
+            bash: "axiom gate --stdin --format auto; rc=$?; exit $rc",
+            powershell: "axiom.cmd gate --stdin --format auto; exit $LASTEXITCODE",
+          },
+        ],
+      },
+    };
+    // No platform given: every declared spelling, which is what the fleet view lists.
+    expect(gateCommandsOf(doc)).toHaveLength(3);
+    // The `powershell` line names the `axiom.cmd` cmd-shim, which `npm i -g` creates on Windows
+    // only — judging it on Linux/macOS failed a correct install (S-1427).
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(gateCommandsOf(doc, platform)).toEqual([
+        "axiom gate --stdin --format auto",
+        "axiom gate --stdin --format auto; rc=$?; exit $rc",
+      ]);
+    }
+    expect(gateCommandsOf(doc, "win32")).toEqual([
+      "axiom gate --stdin --format auto",
+      "axiom.cmd gate --stdin --format auto; exit $LASTEXITCODE",
+    ]);
+  });
+
   it("gateCommandsOf ignores prose, so an unwired file is not reported as wired (OPS-7)", () => {
     // The real shape: the entry list is empty and only the note mentions the gate. The old
     // implementation walked every string and called this "wired" for 28 checkouts.

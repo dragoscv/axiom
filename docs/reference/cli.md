@@ -947,7 +947,10 @@ Checks: `root`, `bin` (global `axiom` on `PATH`, version vs this CLI), `bin.prof
 uses `steer`/`steerGlobs`/`record` but the global bin is < 2.5.0, or `ask` and < 2.7.0 → fail), `hook.copilot` /
 `hook.claude` / `hook.cursor` / `hook.windsurf` / `hook.codex` / `hook.gemini` / `hook.junie` /
 `hook.cline` / `hook` (an entry running `axiom gate --stdin` or `axiom-hook gate --stdin`, or the
-Claude HTTP hook; `npx` entries do not count; Cursor without `failClosed` → warn), `daemon`
+Claude HTTP hook; `npx` entries do not count; Cursor without `failClosed` → warn), `hook.bin` (a
+gate command the wiring declares FOR THIS PLATFORM cannot be resolved → fail: every tool call
+fails or is allowed unchecked; the Windows-only `powershell` line, which a POSIX install never
+satisfies, is not judged there), `daemon`
 (`~/.axiom/daemon.json` → health check; this root outside its roots or unreachable → warn),
 `hook.log.vscode` (VS Code's Copilot hook log: gate runs that ended `NonBlockingError` did not
 block → warn), `mcp.vscode`, `lock` (free, live holder, or stale), `journal` (interrupted or corrupt

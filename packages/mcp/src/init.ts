@@ -250,12 +250,40 @@ const COMMAND_KEYS: ReadonlySet<string> = new Set([
   "run",
 ]);
 
-/** Every gate command a hook document declares, in document order (deduplicated). */
-export function gateCommandsOf(doc: unknown): string[] {
+/** Command keys only ONE platform's harness runs; every other key is neutral. */
+const WINDOWS_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(["powershell", "cmd"]);
+const POSIX_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(["bash", "sh", "zsh"]);
+
+/**
+ * Whether a harness RUNS the command under this key on `platform` (4.0, S-1427). One entry
+ * carries several spellings of the same call: `copilotHook` writes `command`, `bash` and
+ * `powershell`, and only the last names the `axiom.cmd` cmd-shim. `npm i -g` creates that shim on
+ * Windows and a single `axiom` on Linux/macOS (npm's `bin-links`: cmd-shim is the Windows branch),
+ * so requiring the `.cmd` everywhere reported `hook.bin: fail` — and `setup doctor` exit 2 — for a
+ * correct POSIX install while the command the harness actually runs resolved fine.
+ */
+export function commandKeyRunsOn(key: string, platform: NodeJS.Platform): boolean {
+  const k = key.toLowerCase();
+  if (WINDOWS_ONLY_COMMAND_KEYS.has(k)) return platform === "win32";
+  if (POSIX_ONLY_COMMAND_KEYS.has(k)) return platform !== "win32";
+  return true;
+}
+
+/**
+ * Every gate command a hook document declares, in document order (deduplicated). Pass `platform`
+ * to keep only the commands that platform's harness would run; `undefined` keeps every declared
+ * one, which is what the fleet view wants when it lists the wiring of a checkout.
+ */
+export function gateCommandsOf(doc: unknown, platform?: NodeJS.Platform): string[] {
   const out: string[] = [];
   const walk = (v: unknown, key: string | undefined): void => {
     if (typeof v === "string") {
-      if (key !== undefined && COMMAND_KEYS.has(key.toLowerCase()) && GATE_COMMAND_RE.test(v)) {
+      if (
+        key !== undefined &&
+        COMMAND_KEYS.has(key.toLowerCase()) &&
+        GATE_COMMAND_RE.test(v) &&
+        (platform === undefined || commandKeyRunsOn(key, platform))
+      ) {
         out.push(v);
       }
       return;

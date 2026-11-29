@@ -749,7 +749,7 @@ async function checkHooks(
     }
   }
   out.push(...(await checkClineHooks(root, platform)));
-  const wired = await checkWiredHook(root);
+  const wired = await checkWiredHook(root, platform);
   if (wired !== undefined) out.push(wired);
   if (out.length === 0) {
     out.push(
@@ -818,14 +818,22 @@ const WIRED_HOOK_FILES = [
  * wiring is not enough — `setup init --daemon` used to write a bare `axiom-hook`, which npm never
  * puts on PATH, so every PreToolUse call failed while every other check stayed green (A3-3). A
  * command whose program cannot be resolved is a fail, with the command in the message.
+ *
+ * S-1427: only the commands THAT platform's harness would run are judged. One entry spells the
+ * call three ways (`command`, `bash`, `powershell`) and the `powershell` one names the `axiom.cmd`
+ * cmd-shim, which `npm i -g` creates on Windows only — resolving it on Linux/macOS failed a
+ * correct install while the command the harness actually runs resolved fine (`commandKeyRunsOn`).
  */
-async function checkWiredHook(root: string): Promise<DoctorCheck | undefined> {
+async function checkWiredHook(
+  root: string,
+  platform: NodeJS.Platform,
+): Promise<DoctorCheck | undefined> {
   const missing: string[] = [];
   let resolved: string | undefined;
   for (const rel of WIRED_HOOK_FILES) {
     const r = await readJsonFile(path.join(root, rel));
     if (r?.doc === undefined) continue;
-    for (const command of gateCommandsOf(r.doc)) {
+    for (const command of gateCommandsOf(r.doc, platform)) {
       const program = hookArgvOf(command)[0];
       if (program === undefined) continue;
       const found = await resolveHookProgram(program);
@@ -1386,7 +1394,8 @@ async function recomputeCheck(id: FixId, ctx: FixContext): Promise<DoctorCheck> 
     return checkBin(ctx.opts, bin);
   }
   return (
-    (await checkWiredHook(ctx.root)) ?? check("hook.bin", "ok", "no wired gate command to resolve")
+    (await checkWiredHook(ctx.root, ctx.opts.platform ?? process.platform)) ??
+    check("hook.bin", "ok", "no wired gate command to resolve")
   );
 }
 

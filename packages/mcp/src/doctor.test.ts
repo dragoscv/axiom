@@ -1,7 +1,7 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { newJournal, writeJournal } from "@codai/axiom-apply";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -27,11 +27,13 @@ import { tmpRepo } from "./test-helpers.js";
 let repo: Awaited<ReturnType<typeof tmpRepo>>;
 let home: Awaited<ReturnType<typeof tmpRepo>>;
 /**
- * A PATH shim directory placed FIRST, holding a resolvable `axiom` (the POSIX name a global
- * install creates) AND `axiom.cmd` (the Windows name the SAME wiring declares: `copilotHook()`
- * writes a `command`, a `bash` and a `powershell` line, and the 4.0 `hook.bin` check — S-1413 —
- * resolves the program of EVERY declared gate command on EVERY platform, so `axiom` alone does
- * not make the check pass).
+ * A PATH shim directory placed FIRST, holding exactly what a global install creates on THIS
+ * platform: `axiom` (the POSIX name) plus, on Windows only, the `axiom.cmd`/`axiom.ps1` cmd-shims
+ * npm adds there (`bin-links` runs cmd-shim on the Windows branch only). `copilotHook()` spells one
+ * call three ways — `command`, `bash`, `powershell` — and the 4.0 `hook.bin` check (S-1413)
+ * resolves the program of every declared gate command THIS platform's harness would run (S-1427),
+ * so a POSIX fixture needs `axiom` alone and a Windows one needs the shim the `powershell` line
+ * names.
  *
  * A resolvable bin is part of the FIXTURE on purpose. `setup init` wires the bare `axiom` /
  * `axiom.cmd`, and `hook.bin` deliberately FAILS when a wired gate command cannot be resolved
@@ -50,7 +52,10 @@ beforeEach(async () => {
   home = await tmpRepo("axiom-doctor-home-");
   shim = await tmpRepo("axiom-doctor-bin-");
   await writeFile(join(shim.root, "axiom"), "#!/bin/sh\nexit 0\n");
-  await writeFile(join(shim.root, "axiom.cmd"), "@exit 0\r\n");
+  if (process.platform === "win32") {
+    await writeFile(join(shim.root, "axiom.cmd"), "@exit 0\r\n");
+    await writeFile(join(shim.root, "axiom.ps1"), "exit 0\r\n");
+  }
   process.env.PATH = `${shim.root}${delimiter}${process.env.PATH ?? ""}`;
   process.env.Path = process.env.PATH;
 });
@@ -530,6 +535,35 @@ describe("axiom doctor — VS Code hook log", () => {
     const c = byId(await runDoctor(base()), "hook.bin");
     expect(c?.status).toBe("fail");
     expect(c?.message).toContain("definitely-not-installed-axiom");
+  });
+
+  it("hook.bin judges only the commands this platform's harness runs (S-1427)", async () => {
+    await runInit({ root: repo.root, profileName: "demo" });
+    // A POSIX `npm i -g` links a single `axiom`; only Windows gets the `axiom.cmd` cmd-shim that
+    // the wiring's `powershell` line names. Judging that line on Linux/macOS failed a correct
+    // install while the command the harness actually runs resolved fine.
+    await rm(join(shim.root, "axiom.cmd"), { force: true });
+    // Hermetic PATH: THIS machine's own global bin (an `npm link`ed checkout installs an
+    // `axiom.cmd`) must not satisfy the Windows-only name. The shim plus node's own directory is
+    // everything the check may see, which is also what a CI runner looks like.
+    const ambient = { PATH: process.env.PATH, Path: process.env.Path };
+    const hermetic = `${shim.root}${delimiter}${dirname(process.execPath)}`;
+    process.env.PATH = hermetic;
+    process.env.Path = hermetic;
+    try {
+      for (const platform of ["linux", "darwin"] as const) {
+        const c = byId(await runDoctor(base({ platform })), "hook.bin");
+        expect(c?.status, `${platform}: ${c?.message}`).toBe("ok");
+      }
+      const windows = byId(await runDoctor(base({ platform: "win32" })), "hook.bin");
+      expect(windows?.status).toBe("fail");
+      expect(windows?.message).toContain("axiom.cmd");
+    } finally {
+      if (ambient.PATH === undefined) delete process.env.PATH;
+      else process.env.PATH = ambient.PATH;
+      if (ambient.Path === undefined) delete process.env.Path;
+      else process.env.Path = ambient.Path;
+    }
   });
 
   it("a wired gate command with an empty entry list is not wiring (OPS-7)", async () => {

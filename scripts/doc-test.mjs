@@ -25,15 +25,7 @@
  * run-build wrapper) — this script never builds and never installs into the checkout.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,20 +60,18 @@ for (const d of [prefix, home, root]) mkdirSync(d, { recursive: true });
 /**
  * The quickstart's first line is `npm i -g @codai/axiom-mcp` — "the global bin - hooks need it"
  * (docs/getting-started/gate-first-quickstart.md) — so the documented flow needs a GLOBAL `axiom`
- * on PATH. `setup init` wires the bare `axiom` (its `command`/`bash` lines) AND `axiom.cmd` (its
- * `powershell` line), and the 4.0 `hook.bin` check (S-1413) resolves the program of EVERY declared
- * gate command, so `setup doctor` exits 2 unless BOTH names resolve.
+ * on PATH. `setup init` spells one call three ways (`command`, `bash`, `powershell`) and the 4.0
+ * `hook.bin` check (S-1413) fails when a wired gate command cannot be resolved, judging only the
+ * commands THIS platform's harness would run (S-1427) - so the bin must carry exactly the names a
+ * global install creates here.
  *
- * The bin is provisioned here by hand rather than by `npm i -g`, for two MEASURED reasons:
- *   1. the packed tarball declares its workspace deps pinned to THIS version (pnpm rewrites
- *      `workspace:*` at pack time) and they are not on the registry on a pre-release branch, so
- *      `npm i -g <tarball>` cannot resolve them — it fails `ETARGET @codai/axiom-apply@<version>`;
- *   2. a POSIX `npm i -g` creates only the `axiom` symlink (npm's bin-links use cmd-shim only on
- *      Windows — `link-bins.js`), so it could not satisfy `hook.bin` for the `axiom.cmd` name the
- *      wiring declares.
- * This is therefore the SAME bin `npm i -g` produces on the platform — its own names, pointing at
- * the exact bytes the tarball ships — plus the Windows name on POSIX, so the wiring `init` wrote
- * HERE is resolvable and the documented flow runs end to end. It lives in the throwaway prefix.
+ * The bin is provisioned here by hand rather than by `npm i -g` for one MEASURED reason: the
+ * packed tarball declares its workspace deps pinned to THIS version (pnpm rewrites `workspace:*`
+ * at pack time) and they are not on the registry on a pre-release branch, so `npm i -g <tarball>`
+ * cannot resolve them - it fails `ETARGET @codai/axiom-apply@<version>`. What is written here is
+ * therefore exactly what `npm i -g` writes on this platform: a single `axiom` on POSIX, plus the
+ * `.cmd`/`.ps1` cmd-shims on Windows (`link-bins.js` runs cmd-shim on the Windows branch only),
+ * pointing at the exact bytes the tarball ships, inside the throwaway prefix.
  */
 const globalPrefix = join(scratch, "global");
 const IS_WIN = process.platform === "win32";
@@ -100,9 +90,6 @@ function provisionGlobalBin() {
     writeFileSync(join(globalBinDir, "axiom"), `#!/bin/sh\nexec "${NODE}" "${BIN}" "$@"\n`, {
       mode: 0o755,
     });
-    // A POSIX npm install links only `axiom`; the copilot wiring also names `axiom.cmd` (its
-    // `powershell` line, which Windows runs). Give the strict `hook.bin` check the second name.
-    symlinkSync(join(globalBinDir, "axiom"), join(globalBinDir, "axiom.cmd"));
   }
   childEnv.PATH = `${globalBinDir}${delimiter}${childEnv.PATH ?? ""}`;
   if (IS_WIN) childEnv.Path = childEnv.PATH;
