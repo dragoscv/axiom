@@ -413,7 +413,7 @@ Report: `docs/research/2026-11-11-reality-check-2.md`. Every P0 was reproduced b
 | S-1430 | repository settings: required CI checks on main; immutable releases; `marketplace-publish` restricted to tags; Dependabot #29 merged; #31 closed in favour of the catalog bump | todo |
 | S-1431 | Release v4.0.0 on every surface (npm x15; GitHub release + assets; MCP Registry; Marketplace; Open VSX; Homebrew; `v4` action tag; Pages) with live verification and the 2.x / 3.0.0 deprecation script handed to the owner | todo |
 | S-1432 | consumers on 4.0.0: codai / brivio / metu policy and wiring upgraded and landed from leased slots; postToolUse delivered (user-level post hook = trust-surface proposal for the owner); stale skill and ADR text fixed; `axiom setup doctor` ok | todo |
-| S-1433 | report committed: `docs/research/2026-11-11-reality-check-2.md` (findings; field data 10-20..11-11; research; decisions; outcome) | todo |
+| S-1433 | report committed: `docs/research/2026-11-11-reality-check-2.md` (findings; field data 10-20..11-11; research; decisions; outcome) | done |
 | S-1434 | trademark clearance for "AXIOM" / `axiom` (EUIPO; USPTO; OSIM; classes 9 and 42) and whether `axgate` / `axiom-gate` plus a disclaimer is enough | open — owner (lawyer) |
 
 ### 2.0.0 history (kept for the record)

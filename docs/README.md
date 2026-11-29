@@ -99,7 +99,7 @@ are published at `https://dragoscv.github.io/axiom/schemas/v3/<Kind>.schema.json
 |---|---|
 | [v2 architecture](design/v2-architecture.md) | The design document, annotated as built, with the package graph |
 | [Decisions](design/decisions.md) | D-01 … D-31 in one table, pointing at PLAN.md §1 |
-| [Research](research/) | Dated records from 2026-09-18/19: landscape, v1 inventory and test audit, red-team critique, mutation baseline, sibling-repo integration, 2.2 roadmap. Kept verbatim; only chat preambles were removed |
+| [Research](research/) | Dated records: the 2026-09-18/19 set (landscape, v1 inventory and test audit, red-team critique, mutation baseline, sibling-repo integration, 2.2 roadmap) kept verbatim, plus the [first](research/2026-10-19-reality-check.md) and [second](research/2026-11-11-reality-check-2.md) reality checks |
 
 ## Reading order for a new user
 
