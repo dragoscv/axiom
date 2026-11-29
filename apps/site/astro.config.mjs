@@ -111,9 +111,15 @@ export default defineConfig({
           // its column once the web font has replaced the fallback, so the pass runs again on
           // load, after `document.fonts.ready` and on resize. Idempotent, and it never removes
           // an attribute it added.
+          //
+          // Every run ENDS by marking the page ready (`<html data-ax-scroll-ready="1">`), so a
+          // harness can wait for a SETTLED pass instead of sampling mid-flight — the CI axe pass
+          // (scripts/site-a11y.mjs) saw 1 violation where the settled cloud capture saw 0
+          // (docs/research/2026-11-29-rc4-visual-capture.md) purely by measuring before this pass
+          // had run with the real font.
           tag: "script",
           content:
-            "const tagScrollable=()=>{const tag=(el,label)=>{if(el.scrollWidth>el.clientWidth){el.tabIndex=0;if(!el.hasAttribute('aria-label'))el.setAttribute('aria-label',label+', scrollable')}};for(const t of document.querySelectorAll('.sl-markdown-content table'))tag(t,(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)');for(const d of document.querySelectorAll('.ax-pipeline'))tag(d,'Pipeline diagram');for(const m of document.querySelectorAll('.mermaid'))tag(m,'Diagram')};addEventListener('DOMContentLoaded',tagScrollable);addEventListener('load',tagScrollable);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tagScrollable);let tagTimer;addEventListener('resize',()=>{clearTimeout(tagTimer);tagTimer=setTimeout(tagScrollable,150)});",
+            "const tagScrollable=()=>{const tag=(el,label)=>{if(el.scrollWidth>el.clientWidth){el.tabIndex=0;if(!el.hasAttribute('aria-label'))el.setAttribute('aria-label',label+', scrollable')}};for(const t of document.querySelectorAll('.sl-markdown-content table'))tag(t,(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)');for(const d of document.querySelectorAll('.ax-pipeline'))tag(d,'Pipeline diagram');for(const m of document.querySelectorAll('.mermaid'))tag(m,'Diagram');document.documentElement.dataset.axScrollReady='1'};addEventListener('DOMContentLoaded',tagScrollable);addEventListener('load',tagScrollable);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tagScrollable);let tagTimer;addEventListener('resize',()=>{clearTimeout(tagTimer);tagTimer=setTimeout(tagScrollable,150)});",
         },
         {
           tag: "meta",

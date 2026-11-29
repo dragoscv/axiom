@@ -75,6 +75,7 @@ never fail it.
 | `root` | fail: not a directory |
 | `bin` | warn: no global `axiom` on `PATH`, or its version differs from this CLI |
 | `hook.copilot` · `hook.claude` · `hook` | fail: hook file is not valid JSON · warn: no `axiom gate --stdin` entry (an `npx` entry does not count), or no hook config at all |
+| `hook.bin` | fail: a gate command the wiring **declares** does not resolve on `PATH` (the global bin the first line installs is missing), so every tool call would fail or be allowed unchecked; unlike `bin`, this is a **fail**, not a warning |
 | `mcp.vscode` | warn: `.vscode/mcp.json` unreadable or without `servers.axiom` |
 | `lock` | warn: a stale `.axiom/lock` (the next apply reclaims it) |
 | `journal` | fail: interrupted or corrupt journals (hint: `axiom rollback <digest>`) |

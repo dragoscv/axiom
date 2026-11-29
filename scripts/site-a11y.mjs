@@ -29,6 +29,12 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CAPTURE = join(ROOT, "scripts", "visual-cloud", "capture.mjs");
+/** The Astro config whose injected script tags overflowing regions AND marks the page settled. */
+const SITE_CONFIG = join(ROOT, "apps", "site", "astro.config.mjs");
+/** `document.documentElement.dataset.<this>` — set at the end of EVERY scroll-tagging pass. */
+const SCROLL_READY_FLAG = "axScrollReady";
+/** Bound on the wait for a settled page: generous for a cold font load, short enough to fail loudly. */
+const SCROLL_READY_TIMEOUT_MS = 15_000;
 
 /** The page set the cloud capture walks — --check-only enforces it matches capture.mjs. */
 const PAGES = [
@@ -86,7 +92,8 @@ Usage:
   node scripts/site-a11y.mjs [--site-dist <dir>]
       Serve <dir> on a local http server and run axe (${AXE_TAGS.join(", ")}) on
       every page x {${THEMES.join(", ")}} at ${VIEWPORT.width}x${VIEWPORT.height}. Exit 1 on any
-      violation. Needs \`playwright\` + \`@axe-core/playwright\` (root devDeps) and
+      violation. Waits for the page's settled scroll-tagging marker and \`document.fonts.ready\`
+      before measuring. Needs \`playwright\` + \`@axe-core/playwright\` (root devDeps) and
       \`npx playwright install chromium\` for the browser.
 
 Options:
@@ -143,6 +150,20 @@ function checkOnly() {
     );
   }
 
+  // The page must mark a settled scroll-tagging pass, and THIS script must wait for that marker
+  // before axe — otherwise the pass runs after the measurement and the CI sees what the cloud
+  // capture never did (the 2026-11-29 split: cloud 0, CI 1 on /reference/error-codes/).
+  const siteConfig = existsSync(SITE_CONFIG) ? readFileSync(SITE_CONFIG, "utf8") : "";
+  if (!siteConfig.includes(SCROLL_READY_FLAG)) {
+    problems.push(
+      `${rel(SITE_CONFIG)} no longer marks the page settled (\`${SCROLL_READY_FLAG}\`): axe could sample before the scroll-tagging pass`,
+    );
+  }
+  const self = readFileSync(fileURLToPath(import.meta.url), "utf8");
+  if (!self.includes("await waitForScrollSettled(page)")) {
+    problems.push("site-a11y no longer WAITS for the page's settled marker before running axe");
+  }
+
   if (problems.length) {
     for (const p of problems) console.error(`FAIL  site-a11y: ${p}`);
     process.exit(1);
@@ -152,6 +173,7 @@ function checkOnly() {
   console.log(`  page list : ${PAGES.length} pages, identical to ${rel(CAPTURE)}`);
   console.log(`  axe tags  : ${AXE_TAGS.join(", ")}, identical to ${rel(CAPTURE)}`);
   console.log(`  site dist : ${rel(SITE_DIST)} (index.html present)`);
+  console.log(`  readiness : page marks \`${SCROLL_READY_FLAG}\`; axe waits for it + loaded fonts`);
   console.log("  pages:");
   for (const p of PAGES) console.log(`    ${p}`);
   console.log(
@@ -219,6 +241,42 @@ function startServer(dist) {
   });
 }
 
+/**
+ * Wait until the page's scroll-tagging pass has SETTLED, then let axe run.
+ *
+ * `apps/site/astro.config.mjs` injects a script that gives every overflowing table/diagram
+ * `tabindex` + `aria-label`, and ENDS every run by setting `<html data-ax-scroll-ready="1">`.
+ * That pass runs at DOMContentLoaded, on `load`, after `document.fonts.ready` and (debounced) on
+ * resize, because a table is only wider than its column once the WEB FONT replaces the fallback —
+ * the exact reason the cloud capture (settled) saw 0 violations where this CI pass saw 1
+ * (docs/research/2026-11-29-rc4-visual-capture.md). `document.fonts.ready` alone is not enough:
+ * it can resolve BEFORE a lazily-applied `@font-face` has even started loading, so the second
+ * await (a fresh promise once the load begins) plus an explicit `status === "loaded"` check make
+ * the font settle before the marker is trusted. Bounded, with a clear failure when it never comes.
+ */
+async function waitForScrollSettled(page) {
+  try {
+    await page.evaluate(async () => {
+      if (document.fonts === undefined) return;
+      await document.fonts.ready;
+      await document.fonts.ready;
+    });
+    await page.waitForFunction(
+      (flag) =>
+        document.documentElement.dataset[flag] === "1" &&
+        (document.fonts === undefined || document.fonts.status === "loaded"),
+      SCROLL_READY_FLAG,
+      { timeout: SCROLL_READY_TIMEOUT_MS },
+    );
+  } catch {
+    throw new Error(
+      `the page never marked itself settled (\`${SCROLL_READY_FLAG}\`) with fonts loaded within ` +
+        `${SCROLL_READY_TIMEOUT_MS} ms — the tagScrollable pass in apps/site/astro.config.mjs did not ` +
+        "run, so axe would have sampled mid-flight (rule: scrollable-region-focusable)",
+    );
+  }
+}
+
 async function run() {
   if (!existsSync(join(SITE_DIST, "index.html"))) {
     console.error(
@@ -259,7 +317,7 @@ async function run() {
             waitUntil: "networkidle",
             timeout: 45_000,
           });
-          await page.evaluate(() => document.fonts?.ready);
+          await waitForScrollSettled(page);
           const r = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
           results.push({ path, theme, violations: r.violations });
         } catch (e) {
@@ -286,8 +344,17 @@ async function run() {
       r.byImpact[impact] = (r.byImpact[impact] ?? 0) + 1;
       total++;
       const key = `${v.id}\t${impact}\t${v.help}`;
-      const rule = rules.get(key) ?? { id: v.id, impact, help: v.help, runs: 0 };
+      const rule = rules.get(key) ?? { id: v.id, impact, help: v.help, runs: 0, targets: [] };
       rule.runs++;
+      // Name the offending nodes: a CI table that only says "1 serious" forces a second run to
+      // find the element, and this gate is meant to be actionable from its own log.
+      for (const node of v.nodes ?? []) {
+        for (const target of node.target ?? []) {
+          if (typeof target === "string" && !rule.targets.includes(target)) {
+            rule.targets.push(target);
+          }
+        }
+      }
       rules.set(key, rule);
     }
   }
@@ -305,9 +372,15 @@ async function run() {
 
   const top = [...rules.values()].sort((a, b) => b.runs - a.runs).slice(0, 10);
   if (top.length) {
-    console.log("\n| rule | impact | runs | help |");
-    console.log("|---|---|---|---|");
-    for (const r of top) console.log(`| ${r.id} | ${r.impact} | ${r.runs} | ${r.help} |`);
+    console.log("\n| rule | impact | runs | help | first targets |");
+    console.log("|---|---|---|---|---|");
+    for (const r of top) {
+      const targets = r.targets
+        .slice(0, 3)
+        .map((t) => `\`${t}\``)
+        .join(" ");
+      console.log(`| ${r.id} | ${r.impact} | ${r.runs} | ${r.help} | ${targets} |`);
+    }
   }
 
   const failed = total > 0 || errors > 0;

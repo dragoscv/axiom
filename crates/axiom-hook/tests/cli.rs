@@ -518,8 +518,14 @@ fn fallback_cli_receives_args_and_stdin_and_a_crash_fails_closed() {
     );
     // ...and exit 3 is NOT a verdict: A3-6 was passing it through with an empty stdout.
     assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
-    assert!(stderr.contains("exited 3 without a verdict"), "stderr: {stderr}");
-    assert!(stdout.contains(r#""permissionDecision":"deny""#), "stdout: {stdout}");
+    assert!(
+        stderr.contains("exited 3 without a verdict"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(r#""permissionDecision":"deny""#),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]

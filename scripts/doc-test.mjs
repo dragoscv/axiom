@@ -5,14 +5,16 @@
  * The README quickstart and `docs/getting-started/gate-first-quickstart.md` promise a set of
  * commands a new user types in order. Documentation that is not executed drifts. This script:
  *
- *   1. installs the packed `@codai/axiom-mcp` tarball into a throwaway prefix (not the global
- *      bin, and never the checked-out source), so the commands run against exactly the bytes
- *      `npm publish` would ship;
+ *   1. extracts the packed `@codai/axiom-mcp` tarball into a throwaway prefix and provisions the
+ *      throwaway global `axiom` bin its first documented line installs — never the machine's real
+ *      bin, never the checked-out source — so the commands run against exactly the bytes
+ *      `npm publish` would ship (see `provisionGlobalBin` for why the bin is built by hand);
  *   2. creates a throwaway repository root and a throwaway HOME, so nothing touches the real
  *      `~/.axiom` or the working tree;
  *   3. runs each documented command, asserting exit code, output shape and side effects;
- *   4. asserts every documented command string STILL APPEARS in the doc that promises it, so a
- *      doc edit that no longer matches the test fails the test (drift in both directions).
+ *   4. asserts every documented command string STILL APPEARS in the doc that promises it — the
+ *      first-line global install included — so a doc edit that no longer matches the test fails
+ *      the test (drift in both directions).
  *
  * Usage:
  *   node scripts/doc-test.mjs --tarball packages/mcp/codai-axiom-mcp-<version>.tgz [--keep]
@@ -23,9 +25,17 @@
  * run-build wrapper) — this script never builds and never installs into the checkout.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,6 +64,53 @@ const prefix = join(scratch, "prefix"); // npm --prefix: the throwaway install r
 const home = join(scratch, "home"); // a throwaway HOME / USERPROFILE
 const root = join(scratch, "repo"); // a throwaway repository the commands act on
 for (const d of [prefix, home, root]) mkdirSync(d, { recursive: true });
+
+/**
+ * The quickstart's first line is `npm i -g @codai/axiom-mcp` — "the global bin - hooks need it"
+ * (docs/getting-started/gate-first-quickstart.md) — so the documented flow needs a GLOBAL `axiom`
+ * on PATH. `setup init` wires the bare `axiom` (its `command`/`bash` lines) AND `axiom.cmd` (its
+ * `powershell` line), and the 4.0 `hook.bin` check (S-1413) resolves the program of EVERY declared
+ * gate command, so `setup doctor` exits 2 unless BOTH names resolve.
+ *
+ * The bin is provisioned here by hand rather than by `npm i -g`, for two MEASURED reasons:
+ *   1. the packed tarball declares its workspace deps pinned to THIS version (pnpm rewrites
+ *      `workspace:*` at pack time) and they are not on the registry on a pre-release branch, so
+ *      `npm i -g <tarball>` cannot resolve them — it fails `ETARGET @codai/axiom-apply@<version>`;
+ *   2. a POSIX `npm i -g` creates only the `axiom` symlink (npm's bin-links use cmd-shim only on
+ *      Windows — `link-bins.js`), so it could not satisfy `hook.bin` for the `axiom.cmd` name the
+ *      wiring declares.
+ * This is therefore the SAME bin `npm i -g` produces on the platform — its own names, pointing at
+ * the exact bytes the tarball ships — plus the Windows name on POSIX, so the wiring `init` wrote
+ * HERE is resolvable and the documented flow runs end to end. It lives in the throwaway prefix.
+ */
+const globalPrefix = join(scratch, "global");
+const IS_WIN = process.platform === "win32";
+const globalBinDir = IS_WIN ? globalPrefix : join(globalPrefix, "bin");
+
+function provisionGlobalBin() {
+  mkdirSync(globalBinDir, { recursive: true });
+  if (IS_WIN) {
+    writeFileSync(join(globalBinDir, "axiom.cmd"), `@echo off\r\n"${NODE}" "${BIN}" %*\r\n`);
+    writeFileSync(join(globalBinDir, "axiom"), `#!/bin/sh\nexec "${NODE}" "${BIN}" "$@"\n`);
+    writeFileSync(
+      join(globalBinDir, "axiom.ps1"),
+      `& "${NODE}" "${BIN}" $args\r\nexit $LASTEXITCODE\r\n`,
+    );
+  } else {
+    writeFileSync(join(globalBinDir, "axiom"), `#!/bin/sh\nexec "${NODE}" "${BIN}" "$@"\n`, {
+      mode: 0o755,
+    });
+    // A POSIX npm install links only `axiom`; the copilot wiring also names `axiom.cmd` (its
+    // `powershell` line, which Windows runs). Give the strict `hook.bin` check the second name.
+    symlinkSync(join(globalBinDir, "axiom"), join(globalBinDir, "axiom.cmd"));
+  }
+  childEnv.PATH = `${globalBinDir}${delimiter}${childEnv.PATH ?? ""}`;
+  if (IS_WIN) childEnv.Path = childEnv.PATH;
+}
+
+function removeGlobalBin() {
+  rmSync(globalPrefix, { recursive: true, force: true });
+}
 
 /** Env for every child: throwaway HOME/USERPROFILE, no colour, no update checks. */
 const childEnv = {
@@ -208,11 +265,26 @@ function extractTarball() {
 
 BIN = extractTarball();
 execFileSync("git", ["init", "-q"], { cwd: root, env: childEnv });
+// The quickstart's FIRST line is the global install; provision it from the tarball before the
+// commands that depend on it — `setup init` wires `axiom`, `setup doctor` resolves it.
+provisionGlobalBin();
 
 const results = [];
 function step(id, ok, detail) {
   results.push({ id, ok, detail });
   console.log(`${ok ? "OK  " : "FAIL"} ${id}${ok || !detail ? "" : `: ${detail}`}`);
+}
+
+// The install just performed is a documented command too: fail if the doc stops promising it.
+{
+  const doc = "docs/getting-started/gate-first-quickstart.md";
+  const text = existsSync(join(REPO_ROOT, doc)) ? readFileSync(join(REPO_ROOT, doc), "utf8") : "";
+  const shown = text.includes("npm i -g @codai/axiom-mcp");
+  step(
+    "doc: global install",
+    shown,
+    shown ? "" : `${doc} no longer shows "npm i -g @codai/axiom-mcp"`,
+  );
 }
 
 for (const s of STEPS) {
@@ -236,6 +308,8 @@ for (const s of STEPS) {
   const problem = s.check ? s.check(r) : null;
   step(s.id, problem === null || problem === undefined, problem);
 }
+
+removeGlobalBin();
 
 // ------------------------------------------------------------------------ summary --
 

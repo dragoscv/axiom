@@ -11,6 +11,11 @@
 //! with ERR_DAEMON_AUTH. Wire protocol: packages/mcp/src/daemon-proto.ts — change both together.
 
 mod deny;
+// The table is generated (scripts/gen-deny-table.mjs) and pinned byte-for-byte against
+// renderDenyTableRust() by packages/mcp/src/gate-format.test.ts: keep rustfmt off it, and allow
+// the PARITY_* fixtures that only deny.rs's #[cfg(test)] parity test consumes to look unused here.
+#[rustfmt::skip]
+#[allow(dead_code)]
 mod deny_table;
 mod fallback;
 mod http;

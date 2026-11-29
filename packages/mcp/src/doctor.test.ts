@@ -1,7 +1,7 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { newJournal, writeJournal } from "@codai/axiom-apply";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -26,12 +26,40 @@ import { tmpRepo } from "./test-helpers.js";
 
 let repo: Awaited<ReturnType<typeof tmpRepo>>;
 let home: Awaited<ReturnType<typeof tmpRepo>>;
+/**
+ * A PATH shim directory placed FIRST, holding a resolvable `axiom` (the POSIX name a global
+ * install creates) AND `axiom.cmd` (the Windows name the SAME wiring declares: `copilotHook()`
+ * writes a `command`, a `bash` and a `powershell` line, and the 4.0 `hook.bin` check — S-1413 —
+ * resolves the program of EVERY declared gate command on EVERY platform, so `axiom` alone does
+ * not make the check pass).
+ *
+ * A resolvable bin is part of the FIXTURE on purpose. `setup init` wires the bare `axiom` /
+ * `axiom.cmd`, and `hook.bin` deliberately FAILS when a wired gate command cannot be resolved
+ * (the S-1413 reality check: `init --daemon` once wired a bare `axiom-hook` npm never puts on
+ * PATH while every other check stayed green). Relying on the ambient global install instead would
+ * make this suite pass on a developer machine and fail on a bare CI runner — the machine
+ * dependence this fixture removes; it asserts the same fact on Windows, Linux and a bare runner.
+ * It is a shim, not a weaker assertion: every other assertion here is unchanged, and `hook.bin`
+ * still fails for a program that genuinely does not resolve (see "a wired gate command whose
+ * program does not resolve fails (A3-3)").
+ */
+let shim: Awaited<ReturnType<typeof tmpRepo>>;
+const ORIGINAL_PATH = { PATH: process.env.PATH, Path: process.env.Path };
 beforeEach(async () => {
   repo = await tmpRepo("axiom-doctor-");
   home = await tmpRepo("axiom-doctor-home-");
+  shim = await tmpRepo("axiom-doctor-bin-");
+  await writeFile(join(shim.root, "axiom"), "#!/bin/sh\nexit 0\n");
+  await writeFile(join(shim.root, "axiom.cmd"), "@exit 0\r\n");
+  process.env.PATH = `${shim.root}${delimiter}${process.env.PATH ?? ""}`;
+  process.env.Path = process.env.PATH;
 });
 afterEach(async () => {
-  await Promise.all([repo.cleanup(), home.cleanup()]);
+  if (ORIGINAL_PATH.PATH === undefined) delete process.env.PATH;
+  else process.env.PATH = ORIGINAL_PATH.PATH;
+  if (ORIGINAL_PATH.Path === undefined) delete process.env.Path;
+  else process.env.Path = ORIGINAL_PATH.Path;
+  await Promise.all([repo.cleanup(), home.cleanup(), shim.cleanup()]);
 });
 
 const fastProbe: NonNullable<DoctorOptions["probe"]> = async () => ({ ms: 50, exit: 0 });

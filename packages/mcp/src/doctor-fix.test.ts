@@ -55,9 +55,13 @@ function setPath(dir: string): void {
 }
 
 /**
- * A fake global `npm`: writes the argv it was handed to `log`, and creates the `axiom` file the
- * repo wiring then resolves (what a real `npm install -g` does). `<bin>/npm` is a tiny launcher
- * (a POSIX shebang script / a `.cmd`) around one `.mjs` body, so the shim is spawnable on every OS.
+ * A fake global `npm`: writes the argv it was handed to `log`, and creates the bin the repo wiring
+ * then resolves (what a real `npm install -g` does). BOTH names are created, on every platform:
+ * the Copilot wiring declares `axiom` (command/bash) and `axiom.cmd` (powershell), and `doctor`'s
+ * `hook.bin` check resolves every declared command against this host, so a one-name bin leaves the
+ * check failing on POSIX (a POSIX `npm i -g` writes no `axiom.cmd`) and the flip below unreachable.
+ * `<bin>/npm` is a tiny launcher (a POSIX shebang script / a `.cmd`) around one `.mjs` body, so the
+ * shim is spawnable on every OS.
  */
 async function npmShim(binDir: string): Promise<{ log: string; axiom: string; shim: string }> {
   const log = join(binDir, "npm.log");
@@ -69,7 +73,9 @@ async function npmShim(binDir: string): Promise<{ log: string; axiom: string; sh
     [
       'import { appendFileSync } from "node:fs";',
       `appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
-      `appendFileSync(${JSON.stringify(axiom)}, "#!/bin/sh\\nexit 0\\n");`,
+      ...["axiom", "axiom.cmd"].map(
+        (name) => `appendFileSync(${JSON.stringify(join(binDir, name))}, "#!/bin/sh\\nexit 0\\n");`,
+      ),
       "",
     ].join("\n"),
   );
@@ -84,9 +90,11 @@ async function npmShim(binDir: string): Promise<{ log: string; axiom: string; sh
   return { log, axiom, shim };
 }
 
-/** A resolvable `axiom` (a plain file is enough for `resolveHookProgram`). */
+/** A resolvable `axiom` (a plain file is enough for `resolveHookProgram`); both names, see above. */
 async function axiomShim(binDir: string): Promise<void> {
-  await writeFile(join(binDir, WIN ? "axiom.cmd" : "axiom"), "#!/bin/sh\nexit 0\n");
+  for (const name of ["axiom", "axiom.cmd"]) {
+    await writeFile(join(binDir, name), "#!/bin/sh\nexit 0\n");
+  }
 }
 
 const readLog = (p: string) => readFile(p, "utf8").catch(() => "");

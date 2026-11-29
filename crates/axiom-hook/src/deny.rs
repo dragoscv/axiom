@@ -8,7 +8,7 @@
 //! Claude document with top-level keys Claude rejects — A3-5/A2-19). A parity test runs both
 //! renderers over `PARITY_GOLDEN`.
 
-use crate::deny_table::{FORMAT_ROWS, AUTO_ROW};
+use crate::deny_table::{AUTO_ROW, FORMAT_ROWS};
 use crate::json::quote;
 
 pub const CODE: &str = "ERR_INTERNAL";
@@ -187,7 +187,10 @@ mod tests {
         assert_eq!(AUTO_ROW.format, "auto");
         assert_eq!(AUTO_ROW.document, "combined");
         // Kiro blocks on a non-zero exit only: exit 0 there is an ALLOW (A2-19).
-        let kiro = FORMAT_ROWS.iter().find(|r| r.format == "kiro").expect("kiro");
+        let kiro = FORMAT_ROWS
+            .iter()
+            .find(|r| r.format == "kiro")
+            .expect("kiro");
         assert_eq!((kiro.document, kiro.exit), ("none", 2));
     }
 
@@ -201,9 +204,15 @@ mod tests {
         assert!(d.get("permissionDecision").is_none(), "no flat keys");
         assert!(d.get("axiom").is_none(), "no axiom block");
         let h = d.get("hookSpecificOutput").expect("hookSpecificOutput");
-        assert_eq!(h.get("hookEventName"), Some(&Json::Str("PreToolUse".into())));
+        assert_eq!(
+            h.get("hookEventName"),
+            Some(&Json::Str("PreToolUse".into()))
+        );
         assert_eq!(h.get("permissionDecision"), Some(&Json::Str("deny".into())));
-        assert_eq!(h.get("permissionDecisionReason"), Some(&Json::Str(REASON.into())));
+        assert_eq!(
+            h.get("permissionDecisionReason"),
+            Some(&Json::Str(REASON.into()))
+        );
 
         for fmt in ["auto", "copilot", "vscode", "unknown"] {
             let out = render(&flags(&["--format", fmt]), REASON);

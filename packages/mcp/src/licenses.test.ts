@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  defaultNoticesPath,
   LICENSES_USAGE,
   licensesMain,
   NON_AFFILIATION,
@@ -38,15 +40,25 @@ const FIXTURE = [
   "",
 ].join("\n");
 
+const execFileP = promisify(execFile);
+/** The release-time generator. The per-package notices file is git-ignored and produced at pack
+ * time by `scripts/gen-third-party-notices.mjs`, so a clean checkout has none to read. */
+const GEN_NOTICES = fileURLToPath(
+  new URL("../../../scripts/gen-third-party-notices.mjs", import.meta.url),
+);
+
 describe("axiom licenses (S-1427)", () => {
   it("parses the shipped notices file", async () => {
-    const text = await readFile(defaultNoticesPath(), "utf8");
-    const rows = parseNotices(text);
+    // Generate exactly what the released tarball ships (the file is git-ignored, so a clean
+    // checkout has none), then parse that - not a hand-written fixture.
+    const file = join(repo.root, "THIRD_PARTY_NOTICES.md");
+    await execFileP(process.execPath, [GEN_NOTICES, "--package", "packages/mcp", "--out", file]);
+    const rows = parseNotices(await readFile(file, "utf8"));
     // The MCP bundle graph has > 10 third-party packages; 0 would mean the parser regressed.
     expect(rows.length).toBeGreaterThanOrEqual(10);
     expect(rows.find((r) => r.name === "zod")?.license).toBe("MIT");
     expect(rows.every((r) => r.name !== "Package")).toBe(true);
-  });
+  }, 30_000);
 
   it("reads only data rows: header/separator are skipped, prose yields nothing", () => {
     expect(parseNotices(FIXTURE)).toHaveLength(2);

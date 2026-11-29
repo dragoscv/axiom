@@ -270,6 +270,7 @@ export const MUTANTS = [
   },
   {
     id: "daemon-mac-skip",
+    pkg: "packages/mcp",
     file: "packages/mcp/src/daemon-client.ts",
     find: "if (exit < 0 || !verifyDaemonMac(key, nonce, exit, out, mac)) {",
     replace: "if (exit < 0) {",
@@ -492,6 +493,24 @@ function runTests(pkgDir) {
 }
 
 // Baseline: every package involved must be green unmutated, or "killed" means nothing.
+// The catalog is the contract: a missing `pkg` makes the baseline run tests in `undefined` (which
+// used to crash with ERR_INVALID_ARG_TYPE before any mutation), and a missing `file` would make a
+// mutant silently unkillable. Refuse the whole run instead - the same fail-closed shape as the
+// guards' self-tests.
+for (const m of MUTANTS) {
+  // `replace` may legitimately be "" (a mutation that deletes the matched line); every other field
+  // has to be a non-empty string, or the mutant cannot be located, applied or explained.
+  for (const field of ["pkg", "file", "find", "why"]) {
+    if (typeof m[field] !== "string" || m[field] === "") {
+      console.error(`FAIL  mutation-smoke: mutant ${m.id} has no ${field}`);
+      process.exit(1);
+    }
+  }
+  if (typeof m.replace !== "string") {
+    console.error(`FAIL  mutation-smoke: mutant ${m.id} has no replace`);
+    process.exit(1);
+  }
+}
 const pkgs = [...new Set(selected.map((m) => m.pkg))];
 for (const p of pkgs) {
   if (runTests(p) !== 0) {

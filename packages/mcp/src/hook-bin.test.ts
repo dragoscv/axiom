@@ -158,6 +158,10 @@ describe("one daemon state (A2-28)", () => {
         startedAt: "2026-11-17T00:00:00.000Z",
         key: "a".repeat(64),
       }),
+      // A real daemon writes the state file owner-only (`serve.ts` `writeStateFile`: mode 0600).
+      // On POSIX `readDaemonState` rejects a group/other-readable file as untrusted, so a
+      // default-umask (0644) write hides the live daemon on Linux and the lock is not taken.
+      { mode: 0o600 },
     );
   };
 
