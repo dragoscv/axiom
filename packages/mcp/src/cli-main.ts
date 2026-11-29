@@ -996,7 +996,11 @@ export async function cmdDoctor(argv: string[]): Promise<number> {
       cliIo,
     );
   }
-  const { values } = opts(argv, { root: { type: "string" }, json: { type: "boolean" } });
+  const { values } = opts(argv, {
+    root: { type: "string" },
+    json: { type: "boolean" },
+    fix: { type: "boolean" },
+  });
   const { runDoctor } = await import("./ops-lazy.js");
   const root = path.resolve(values.root ?? ".");
   const doctorOpts: Parameters<typeof runDoctor>[0] = { root, version: MIGRATE_VERSION };
@@ -1006,6 +1010,13 @@ export async function cmdDoctor(argv: string[]): Promise<number> {
       path.resolve(CLI_ENTRY) === path.resolve(process.execPath)
         ? [process.execPath]
         : [process.execPath, CLI_ENTRY];
+  if (values.fix === true) {
+    doctorOpts.fix = true;
+    // The exact command is printed BEFORE it runs; under --json it goes to stderr so stdout stays
+    // the single JSON document the caller parses.
+    doctorOpts.fixLog =
+      values.json === true ? (line) => console.error(line) : (line) => console.log(line);
+  }
   const r = await runDoctor(doctorOpts);
   if (values.json) out(r);
   else {

@@ -733,7 +733,7 @@ export const COMMANDS: readonly CommandDef[] = [
     aliases: [["doctor"]],
     summary: "is this machine + root wired correctly? (exit 2 = a check failed)",
     usage:
-      "axiom setup doctor [--root <dir>] [--json]\n" +
+      "axiom setup doctor [--root <dir>] [--json] [--fix]\n" +
       "axiom setup doctor --fleet [--scan <dir>]... [--json]",
     options: [
       rootCwd,
@@ -748,11 +748,18 @@ export const COMMANDS: readonly CommandDef[] = [
         arg: "<dir>",
         description: "with --fleet: directory whose child repos are checked (repeatable)",
       },
+      {
+        name: "fix",
+        type: "boolean",
+        description:
+          "run the allow-listed remedy of every fixable check (`bin`, `hook.bin`) at most once each, then re-check; a fixable check also carries `fixable: true` + `fix` in --json",
+      },
       jsonOpt,
     ],
     examples: [
       "axiom setup doctor",
       "axiom setup doctor --json",
+      "axiom setup doctor --fix",
       "axiom setup doctor --fleet --scan E:\\gh",
     ],
     run: (a) => cmdDoctor(a),

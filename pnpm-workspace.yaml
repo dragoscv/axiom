@@ -44,6 +44,11 @@ catalog:
   "@fontsource/instrument-serif": 5.3.0
   "@fontsource/inter": 5.3.0
   "@fontsource/jetbrains-mono": 5.3.0
+  # Root devDeps for scripts/site-a11y.mjs (the CI axe gate) — pinned to the same
+  # versions the cloud VM installs (PW_VERSION / AXE_VERSION in
+  # scripts/visual-cloud/run.mjs) so the two paths cannot disagree.
+  playwright: 1.64.1
+  "@axe-core/playwright": 4.14.0
 
 allowBuilds:
   esbuild: true

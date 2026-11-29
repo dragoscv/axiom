@@ -22,6 +22,7 @@ on:
       - "README.md"
       - "MIGRATION.md"
       - "scripts/doc-test.mjs"
+      - "scripts/site-a11y.mjs"
       - "apps/site/**"
       - "assets/brand/**"
       - ".github/workflows/docs.yml"
@@ -99,3 +100,39 @@ jobs:
       # the build on any internal link that does not resolve.
       - name: Build the docs site (links + mermaid)
         run: pnpm --filter @codai/axiom-site build
+
+  # site-a11y: an axe pass over the BUILT site, every page in light and dark. The link check
+  # above proves the docs resolve, not that they are accessible: the cloud capture (S-1425)
+  # found two serious `scrollable-region-focusable` findings that appeared only once the web
+  # font replaced the fallback, and nothing in CI could see them. This job rebuilds the site
+  # in place rather than downloading the build job's artifact — the docs build is not shared as
+  # an artifact today, and one upload/download pair for a single consumer costs more than the
+  # duplicate build. scripts/check-action-pins requires the pinned SHAs below.
+  site-a11y:
+    name: site a11y (axe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Setup Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the docs site
+        run: pnpm --filter @codai/axiom-site build
+
+      - name: Install the axe browser
+        run: npx playwright install --with-deps chromium
+
+      - name: axe over the built site (every page, light and dark)
+        run: node scripts/site-a11y.mjs --site-dist apps/site/dist

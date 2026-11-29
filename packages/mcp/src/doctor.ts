@@ -60,12 +60,21 @@ export interface DoctorCheck {
   status: CheckStatus;
   message: string;
   hint?: string;
+  /** This check has an allow-listed remedy `doctor --fix` can run (additive field). */
+  fixable?: boolean;
+  /** The remedy `doctor --fix` would run (an action/argv string, never a secret). */
+  fix?: string;
 }
 
 export interface DoctorResult {
   root: string;
   ok: boolean;
   checks: DoctorCheck[];
+  /**
+   * Present only when the caller asked for `--fix` AND at least one remedy was considered: what
+   * each remedy did (before -> after). Absent otherwise, so a read-only run is unchanged.
+   */
+  fixes?: FixOutcome[];
 }
 
 /** 80 % of the 5 s hook timeout every harness applies (and then fails OPEN). */
@@ -110,10 +119,31 @@ export interface DoctorOptions {
   hookLogs?: readonly string[] | undefined;
   /** Test seam for `node.onPath`. */
   locateNode?: NodeLocator;
+  /**
+   * Run the allow-listed remedies for the checks that carry `fixable`. OFF unless set: only
+   * `cli-main.ts`'s `cmdDoctor` sets it (from `--fix`), so no read-only path — `gate`, `stats`,
+   * `explain`, a hook invocation or a plain `doctor` — can ever spawn a process or write a file.
+   */
+  fix?: boolean;
+  /** Where `--fix` progress goes (the exact command before it runs). Default: discarded. */
+  fixLog?: (line: string) => void;
+  /** Test seam: the fix command runner. Default `execFile` with an argv array (never a shell). */
+  runFixCommand?: FixCommandRunner;
 }
 
 function check(id: string, status: CheckStatus, message: string, hint?: string): DoctorCheck {
   return hint === undefined ? { id, status, message } : { id, status, message, hint };
+}
+
+/** A check the doctor can repair itself: `doctor --fix` runs exactly `fix` for it. */
+function fixable(
+  id: string,
+  status: CheckStatus,
+  message: string,
+  hint: string,
+  fix: string,
+): DoctorCheck {
+  return { id, status, message, hint, fixable: true, fix };
 }
 
 export function spawnGateProbe(command: readonly string[]): GateProbe {
@@ -365,24 +395,31 @@ function flatWired(events: readonly string[]): (doc: unknown) => boolean {
 
 type Bin = Awaited<ReturnType<BinLocator>>;
 
+/** The remedy the `bin` check names, pinned to the version this CLI runs. */
+function binFix(version: string): string {
+  return `npm install -g @codai/axiom-mcp@${version}`;
+}
+
 function checkBin(opts: DoctorOptions, bin: Bin): DoctorCheck {
   if (bin === undefined) {
-    return check(
+    return fixable(
       "bin",
       "warn",
       "global `axiom` is not on PATH — hooks calling `axiom gate` will fail (and harnesses fail open)",
       "npm install -g @codai/axiom-mcp",
+      binFix(opts.version),
     );
   }
   if (bin.version === undefined) {
     return check("bin", "warn", `axiom at ${bin.path}; version unknown`);
   }
   if (bin.version !== opts.version) {
-    return check(
+    return fixable(
       "bin",
       "warn",
       `global axiom ${bin.version} (${bin.path}) differs from this CLI ${opts.version}`,
       "npm install -g @codai/axiom-mcp@latest",
+      binFix(opts.version),
     );
   }
   return check("bin", "ok", `axiom ${bin.version} at ${bin.path}`);
@@ -797,10 +834,11 @@ async function checkWiredHook(root: string): Promise<DoctorCheck | undefined> {
     }
   }
   if (missing.length > 0) {
-    return check(
+    return fixable(
       "hook.bin",
       "fail",
       `${missing.length} wired gate command(s) cannot run: ${missing.join("; ")} - every tool call fails or is allowed unchecked`,
+      "axiom setup init --force",
       "axiom setup init --force",
     );
   }
@@ -1249,6 +1287,229 @@ async function checkGitignore(root: string): Promise<DoctorCheck> {
       );
 }
 
+// ---- `doctor --fix` (S-1414) ------------------------------------------------------------------
+
+/**
+ * What one allow-listed remedy did, so `--fix` can report before -> after. A remedy never invents
+ * a command: it runs exactly the one the check it repairs already recommends.
+ */
+export interface FixOutcome {
+  /** The check this remedy repairs (`bin` | `hook.bin`). */
+  id: string;
+  /** The exact command/action (the planned one, when the remedy was refused). */
+  command: string;
+  /** `ran` executed and the check was re-run; `refused` never executed; `failed` executed non-zero. */
+  result: "ran" | "refused" | "failed";
+  /** The check's status before the remedy. */
+  before: CheckStatus;
+  /** The check's status after re-running it; absent when nothing ran. */
+  after?: CheckStatus;
+  /** Why it was refused/failed, or why the check is still not `ok`. */
+  reason?: string;
+}
+
+/** Runs one remedy as an argv array (never a shell). Test seam for `doctor-fix.test.ts`. */
+export type FixCommandRunner = (argv: readonly string[]) => Promise<{ exit: number }>;
+
+/** Budget for `npm install -g` (a cold registry round trip on a slow link). */
+export const FIX_INSTALL_TIMEOUT_MS = 300_000;
+
+const NPM_PKG = "@codai/axiom-mcp";
+
+/**
+ * The deterministic fix order: the global bin FIRST (the wired gate calls `axiom`, so the wiring
+ * fix needs a resolvable bin), then the repo wiring. The set is closed - only these ids exist.
+ */
+const FIX_IDS = ["bin", "hook.bin"] as const;
+type FixId = (typeof FIX_IDS)[number];
+
+interface FixContext {
+  opts: DoctorOptions;
+  root: string;
+  version: string;
+  env: NodeJS.ProcessEnv;
+  log: (line: string) => void;
+  run: FixCommandRunner;
+}
+
+const noLog = (): void => undefined;
+
+/** `npm install -g @codai/axiom-mcp@<version>` — the `bin` remedy, pinned to this CLI. */
+function installArgv(version: string): string[] {
+  return ["npm", "install", "-g", `${NPM_PKG}@${version}`];
+}
+
+/**
+ * Windows cannot `execFile` a `.cmd`/`.bat` shim (no shell is in play), so `cmd.exe` is spawned
+ * with a constant argv array instead — the same rule the OpenCode plugin's `gateArgv` follows.
+ * `cmd.exe` is named by its ABSOLUTE path: a hook (or a test) may run with a PATH that holds only
+ * the npm shim, and libuv resolves a bare `cmd.exe` through PATH (`spawn cmd.exe ENOENT`).
+ */
+function spawnArgv(program: string, args: readonly string[]): string[] {
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(program)) {
+    const root = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+    return [path.join(root, "System32", "cmd.exe"), "/d", "/s", "/c", program, ...args];
+  }
+  return [program, ...args];
+}
+
+function defaultFixCommandRunner(): FixCommandRunner {
+  return (argv) =>
+    new Promise((resolve, reject) => {
+      const [file, ...args] = argv;
+      if (file === undefined) {
+        reject(new Error("empty fix command"));
+        return;
+      }
+      execFile(
+        file,
+        args,
+        { timeout: FIX_INSTALL_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20 },
+        (err) => {
+          if (err === null) {
+            resolve({ exit: 0 });
+            return;
+          }
+          const code = (err as NodeJS.ErrnoException).code;
+          // `code` is a number for a non-zero exit, a string ("ENOENT") when it never started.
+          if (typeof code === "number") resolve({ exit: code });
+          else reject(err);
+        },
+      );
+    });
+}
+
+/** Re-run ONE check after its remedy, so the report reads before -> after. */
+async function recomputeCheck(id: FixId, ctx: FixContext): Promise<DoctorCheck> {
+  if (id === "bin") {
+    const bin = await (ctx.opts.locateBin ?? defaultBinLocator())();
+    return checkBin(ctx.opts, bin);
+  }
+  return (
+    (await checkWiredHook(ctx.root)) ?? check("hook.bin", "ok", "no wired gate command to resolve")
+  );
+}
+
+/** A remedy's outcome plus the re-checked check that replaces it in the report. */
+interface FixStepResult {
+  outcome: FixOutcome;
+  /** The check after re-running it; absent when nothing ran. */
+  recheck?: DoctorCheck;
+}
+
+/** `bin`: (re)install the global CLI at the version this process runs. */
+async function fixBin(ctx: FixContext, before: DoctorCheck): Promise<FixStepResult> {
+  const argv = installArgv(ctx.version);
+  const command = argv.join(" ");
+  const base: Pick<FixOutcome, "id" | "command" | "before"> = {
+    id: "bin",
+    command,
+    before: before.status,
+  };
+  // Refuse BEFORE running anything when the environment cannot carry it out.
+  const npm = await resolveHookProgram("npm", ctx.env);
+  if (npm === undefined) {
+    ctx.log(`fix: refused ${command} - npm is not on PATH`);
+    return {
+      outcome: {
+        ...base,
+        result: "refused",
+        reason: `npm is not on PATH; run it yourself: ${command}`,
+      },
+    };
+  }
+  const full = spawnArgv(npm, argv.slice(1));
+  ctx.log(`fix: running ${full.join(" ")}`);
+  let exit: number;
+  try {
+    exit = (await ctx.run(full)).exit;
+  } catch (err) {
+    ctx.log(`fix: could not start ${full[0]} - ${(err as Error).message}`);
+    return {
+      outcome: {
+        ...base,
+        result: "failed",
+        reason: `could not start ${full[0]}: ${(err as Error).message}`,
+      },
+    };
+  }
+  if (exit !== 0) {
+    ctx.log(`fix: ${command} exited ${exit}`);
+    return { outcome: { ...base, result: "failed", reason: `${command} exited ${exit}` } };
+  }
+  const after = await recomputeCheck("bin", ctx);
+  ctx.log(`fix: bin ${before.status} -> ${after.status} (${after.message})`);
+  return {
+    outcome: {
+      ...base,
+      result: "ran",
+      after: after.status,
+      ...(after.status === "ok" ? {} : { reason: after.message }),
+    },
+    recheck: after,
+  };
+}
+
+/** `hook.bin`: re-run the repo wiring IN PROCESS (the `setup init --force` path), never a shell. */
+async function fixHookBin(ctx: FixContext, before: DoctorCheck): Promise<FixStepResult> {
+  const command = `axiom setup init --root ${ctx.root} --force`;
+  const base: Pick<FixOutcome, "id" | "command" | "before"> = {
+    id: "hook.bin",
+    command,
+    before: before.status,
+  };
+  ctx.log(`fix: running ${command}`);
+  try {
+    const { runInit } = await import("./init.js");
+    await runInit({ root: ctx.root, force: true });
+  } catch (err) {
+    ctx.log(`fix: ${command} failed - ${(err as Error).message}`);
+    return { outcome: { ...base, result: "failed", reason: (err as Error).message } };
+  }
+  const after = await recomputeCheck("hook.bin", ctx);
+  ctx.log(`fix: hook.bin ${before.status} -> ${after.status} (${after.message})`);
+  return {
+    outcome: {
+      ...base,
+      result: "ran",
+      after: after.status,
+      ...(after.status === "ok" ? {} : { reason: after.message }),
+    },
+    recheck: after,
+  };
+}
+
+/**
+ * Run the allow-listed remedies for the `fixable` checks: at most ONCE each, in `FIX_IDS` order.
+ * Reached only when `opts.fix === true` (set by `cmdDoctor` from `--fix`), so a read-only run
+ * cannot spawn, write or hit the network.
+ */
+async function applyFixes(
+  opts: DoctorOptions,
+  root: string,
+  checks: DoctorCheck[],
+): Promise<FixOutcome[]> {
+  const ctx: FixContext = {
+    opts,
+    root,
+    version: opts.version,
+    env: process.env,
+    log: opts.fixLog ?? noLog,
+    run: opts.runFixCommand ?? defaultFixCommandRunner(),
+  };
+  const outcomes: FixOutcome[] = [];
+  for (const id of FIX_IDS) {
+    const i = checks.findIndex((c) => c.id === id && c.fixable === true);
+    if (i === -1) continue;
+    const before = checks[i];
+    if (before === undefined) continue;
+    const step = id === "bin" ? await fixBin(ctx, before) : await fixHookBin(ctx, before);
+    if (step.recheck !== undefined) checks[i] = step.recheck;
+    outcomes.push(step.outcome);
+  }
+  return outcomes;
+}
+
 export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
   const checks: DoctorCheck[] = [];
   const st = await stat(opts.root).catch(() => undefined);
@@ -1349,6 +1610,15 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
       worst.length === 0 ? undefined : Math.max(...worst),
       timeout.ms,
     );
+  }
+  if (opts.fix === true) {
+    const fixes = await applyFixes(opts, root, checks);
+    if (fixes.length > 0) {
+      // A refused/failed remedy is never a silent no-op: it exits non-zero even when the check it
+      // repairs was only a warning (a missing `npm` leaves the user with the broken gate it found).
+      const unresolved = fixes.some((f) => f.result !== "ran");
+      return { root, ok: !unresolved && !checks.some((c) => c.status === "fail"), checks, fixes };
+    }
   }
   return { root, ok: !checks.some((c) => c.status === "fail"), checks };
 }

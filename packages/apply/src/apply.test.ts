@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { hostname } from "node:os";
 import * as path from "node:path";
@@ -17,6 +18,44 @@ import {
   snapshot,
   writeTree,
 } from "./test-helpers.js";
+
+/**
+ * Load-aware wall-clock budget — a budget, never an assertion.
+ *
+ * Measured 2026-11-29: at the default `pnpm test` parallelism on a busy machine five cases here
+ * hit their 60 s `testTimeout` while still producing the correct verdict (each failure was
+ * "Test timed out in 60000ms", never a wrong result): the fast-check commit-fault property,
+ * "rollback(root, digest) after a successful apply restores pre-images", the two heaviest
+ * "error-code hygiene (S-407)" cases and the >260-char long-path case. Alone on an idle slot the
+ * same file passes in ~11 s, so the budget was calibrated for an idle machine.
+ *
+ * The fix is the one scripts/check-cold-start.mjs and scripts/check-gate-latency.mjs already use:
+ * time a bare `node -e 0` (7 runs, median) and scale the budget by how slow the machine itself is.
+ * A median of 60 ms is an idle box (factor 1); anything above scales the budget, capped at 8.
+ * Assertions are never scaled — only the timeout.
+ */
+function nodeStartMedianMs(): number {
+  const samples: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const t0 = performance.now();
+    spawnSync(process.execPath, ["-e", "0"], { timeout: 10_000 });
+    samples.push(performance.now() - t0);
+  }
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)] ?? 0;
+}
+
+/** Wall-clock budget multiplier: 1 when `node -e 0` starts in ≤ 60 ms, up to 8 on a loaded box. */
+const LOAD_FACTOR = Math.min(8, Math.max(1, nodeStartMedianMs() / 60));
+/** This package's vitest `testTimeout` (packages/apply/vitest.config.ts), scaled by the load. */
+const TIMEOUT_MS = 60_000 * LOAD_FACTOR;
+
+// Budgets are raised here for the whole file. A per-test third `it(...)` argument was deliberately
+// not used: Biome only hugs the 2-argument `it(name, async () => {})` test-call shape, so any third
+// argument makes it expand the call and re-indent the body — rewriting the assertions this change
+// must leave byte-identical. `vi.setConfig` touches no test body, and on an idle box TIMEOUT_MS
+// equals the configured 60 s, so nothing changes there.
+vi.setConfig({ testTimeout: TIMEOUT_MS });
 
 afterEach(() => {
   vi.restoreAllMocks();

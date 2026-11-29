@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckRef } from "@codai/axiom-schema";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GUARD_POOL_SIZE, runChecks } from "../run.js";
 import { makeBundle, profileWith } from "../test-helpers.test-helpers.js";
 import { GuardExternalParams, guardEnv, parseLegacyText, resolveGuardCommand } from "./guard.js";
@@ -13,6 +14,42 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "
 /** Wall-clock upper bound, ×5 on CI or a loaded box (AXIOM_LOADED_BOX). */
 const perfBound = (ms: number): number =>
   ms * (process.env.CI || process.env.AXIOM_LOADED_BOX ? 5 : 1);
+
+/**
+ * Load-aware wall-clock budget — a budget, never an assertion.
+ *
+ * Measured 2026-11-29: at the default `pnpm test` parallelism on a busy machine
+ * "stdin: none → guard sees empty stdin" and "legacy text is rejected unless legacyText: true"
+ * hit vitest's 5 s default `testTimeout` ("Test timed out in 5000ms", never a wrong verdict);
+ * each spawns a child guard process per call. The same file passes alone on an idle slot, so the
+ * budget fit an idle machine only.
+ *
+ * Mirrors scripts/check-cold-start.mjs / scripts/check-gate-latency.mjs: time a bare `node -e 0`
+ * (7 runs, median) and scale the budget by how slow the machine itself is. A 60 ms median is an
+ * idle box (factor 1); anything above scales the budget, capped at 8. Assertions are never scaled.
+ */
+function nodeStartMedianMs(): number {
+  const samples: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const t0 = performance.now();
+    spawnSync(process.execPath, ["-e", "0"], { timeout: 10_000 });
+    samples.push(performance.now() - t0);
+  }
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)] ?? 0;
+}
+
+/** Wall-clock budget multiplier: 1 when `node -e 0` starts in ≤ 60 ms, up to 8 on a loaded box. */
+const LOAD_FACTOR = Math.min(8, Math.max(1, nodeStartMedianMs() / 60));
+/** vitest's default `testTimeout` (packages/checks/vitest.config.ts sets none), scaled by the load. */
+const TIMEOUT_MS = 5_000 * LOAD_FACTOR;
+
+// Budgets are raised here for the whole file. A per-test third `it(...)` argument was deliberately
+// not used: Biome only hugs the 2-argument `it(name, async () => {})` test-call shape, so any third
+// argument makes it expand the call and re-indent the body — rewriting the assertions this change
+// must leave byte-identical. `vi.setConfig` touches no test body, and on an idle box TIMEOUT_MS
+// equals vitest's 5 s default, so nothing changes there.
+vi.setConfig({ testTimeout: TIMEOUT_MS });
 
 let root: string;
 let outside: string;

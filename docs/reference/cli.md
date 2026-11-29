@@ -919,7 +919,7 @@ nothing. `--managed --out <dir>` writes enterprise policy files (Claude managed 
 is this machine + root wired correctly? (exit 2 = a check failed).
 
 ```
-axiom setup doctor [--root <dir>] [--json]
+axiom setup doctor [--root <dir>] [--json] [--fix]
 axiom setup doctor --fleet [--scan <dir>]... [--json]
 ```
 
@@ -930,11 +930,13 @@ Old verb (hidden alias until 4.0): `axiom doctor`.
 | `--root <dir>` | `.` | repository root |
 | `--fleet` | - | every wired repo + worktree slot: profile drift, stale hooks, bin skew |
 | `--scan <dir> ...` | - | with --fleet: directory whose child repos are checked (repeatable) |
+| `--fix` | - | run the allow-listed remedy of every fixable check (`bin`, `hook.bin`) at most once each, then re-check; a fixable check also carries `fixable: true` + `fix` in --json |
 | `--json` | - | print the full result object instead of the text summary |
 
 ```sh
 axiom setup doctor
 axiom setup doctor --json
+axiom setup doctor --fix
 axiom setup doctor --fleet --scan E:\gh
 ```
 
@@ -953,7 +955,18 @@ journals → fail), `chain` (journal hash chain; broken → fail), `profile.<nam
 `.axiom/profiles/*.json`, `gate.profile`, `gitignore` (`.axiom/` covered), `gate.latency` (p95 of
 5 `gate --stdin` runs; above 4000 ms — 80 % of the 5 s hook timeout — → fail). **Exit `0` when no
 check failed (warnings never fail), `2` when any did.** Output (`--json`):
-`{ root, ok, checks: [{ id, status, message, hint? }] }`.
+`{ root, ok, checks: [{ id, status, message, hint?, fixable?, fix? }] }`.
+
+`--fix` runs the remedy the check already names for the checks that are `fixable` — a small,
+closed allow-list, each at most once, in a fixed order: `bin` (global `axiom` missing or a
+different version from this CLI) → `npm install -g @codai/axiom-mcp@<this CLI's version>`, then
+`hook.bin` (a wired gate command cannot be resolved) → the in-process `setup init --force` wiring.
+The exact command is printed BEFORE it runs, the affected check is re-run afterwards, and the
+result lands in `fixes: [{ id, command, result: ran|refused|failed, before, after?, reason? }]`
+(absent without `--fix`, so a read-only run is unchanged). A remedy the environment cannot carry
+out — no `npm` on `PATH` — is **refused** with a reason and a non-zero exit, never silently
+reported as done. Nothing is spawned without `--fix`: `gate`, `stats`, `explain`, a hook
+invocation and a plain `doctor` never fix.
 <!-- /notes -->
 
 ### `axiom setup suggest-profile`
