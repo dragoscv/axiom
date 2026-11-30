@@ -1,7 +1,6 @@
----
-title: Terms
-description: The licence AXIOM is provided under, and what that means for use.
----
+# Terms
+
+*The licence AXIOM is provided under, and what that means for use.*
 
 ## Licence
 

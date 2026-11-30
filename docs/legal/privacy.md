@@ -1,7 +1,6 @@
----
-title: Privacy
-description: What the AXIOM documentation site and the AXIOM tool do and do not collect.
----
+# Privacy
+
+*What the AXIOM documentation site and the AXIOM tool do and do not collect.*
 
 AXIOM collects nothing. This page records that, and names the one place a network request can
 happen.
