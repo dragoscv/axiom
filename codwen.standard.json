@@ -1,12 +1,8 @@
 {
   "$schema": "https://standard.codwen.com/schema/codwen.standard.json",
   "standard": "^1.2.0",
-  "profiles": [
-    "core"
-  ],
-  "surfaces": [
-    "*"
-  ],
+  "profiles": ["core"],
+  "surfaces": ["*"],
   "facets": {},
   "off": [],
   "attestations": {
@@ -29,6 +25,16 @@
       "by": "Dragos Catalin Vladulescu",
       "at": "2026-11-30",
       "note": "Open source under MIT (LICENSE at the repository root); the repository is public and the packages are published to npm as @codai/axiom-mcp, so contributions and redistribution are covered by that licence and nothing is dual-licensed at this date"
+    },
+    "product.model-reviewed": {
+      "by": "Dragos Catalin Vladulescu",
+      "at": "2026-11-30",
+      "note": "codwen.platform.json reviewed against the repository as it is on 2026-11-30: a local tool (CLI + MCP server + editor extensions + a native hook) with a public Starlight documentation site. Surface paths are the site routes generated from docs/**; the domains are the GitHub Pages docs host and the npm registry; the stores are npm and the VS Code Marketplace; identity, roles and tenancy are absent because the product has no signed-in surface"
+    },
+    "legal.cookie-consent": {
+      "by": "Dragos Catalin Vladulescu",
+      "at": "2026-11-30",
+      "note": "The documentation site sets no cookies and runs no analytics or third-party scripts; fonts are self-hosted (@fontsource) so no request leaves for a font CDN. The AXIOM tool itself sets no cookies and sends no telemetry (README 'No telemetry'). There is no non-essential storage, so no consent banner is required - see docs/legal/privacy.md"
     },
     "release.surfaces": {
       "by": "Dragos Catalin Vladulescu",
