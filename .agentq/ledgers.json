@@ -1,0 +1,21 @@
+{
+  "$schema": "https://codwen.com/schemas/ledger.schema.json",
+  "version": 1,
+  "ledgers": [
+    {
+      "id": "axiom",
+      "kind": "tracker",
+      "path": "docs/AXIOM.ledger.jsonl",
+      "views": [
+        {
+          "format": "csv",
+          "path": "docs/AXIOM.csv"
+        },
+        {
+          "format": "md",
+          "path": "docs/AXIOM.md"
+        }
+      ]
+    }
+  ]
+}

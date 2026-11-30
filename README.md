@@ -214,4 +214,4 @@ and the ripple closed. Details: [CONTRIBUTING.md](CONTRIBUTING.md) and `.github/
 
 ## License
 
-[MIT](LICENSE) © Dragos Catalin Vladulescu.
+[MIT](LICENSE) © 2025-2026 Dragos Catalin Vladulescu.

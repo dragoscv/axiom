@@ -70,6 +70,9 @@ export default defineConfig({
       favicon: "/favicon.svg",
       lastUpdated: true,
       social: [{ icon: "github", label: "GitHub", href: repo }],
+      // Footer override: the default footer plus the legal links (privacy, terms) the site is
+      // required to surface. Targets are generated from docs/legal/*.md by scripts/sync-docs.mjs.
+      components: { Footer: "./src/components/Footer.astro" },
       // Self-hosted fonts (@fontsource): no request to Google Fonts, so no visitor IP leaves the site.
       customCss: [
         "@fontsource/instrument-serif/400.css",

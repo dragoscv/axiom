@@ -6,3 +6,4 @@
 *.gz binary
 *.tgz binary
 *.zip binary
+*.ledger.jsonl merge=union

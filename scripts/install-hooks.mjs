@@ -4,8 +4,8 @@
  * Run once per clone: `node scripts/install-hooks.mjs`.
  * Idempotent; prints the resulting `core.hooksPath`.
  *
- * Hooks: `pre-commit` (biome on staged + fast guards) and `pre-push` (fast guards +
- * `vitest run --changed origin/main`; skip once with AXIOM_SKIP_PREPUSH=1).
+ * Hooks: `pre-commit` (biome on staged + fast guards), `commit-msg` (Conventional Commits) and
+ * `pre-push` (fast guards + `vitest run --changed origin/main`; skip once with AXIOM_SKIP_PREPUSH=1).
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync } from "node:fs";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HOOKS = ".githooks";
-const REQUIRED = ["pre-commit", "pre-push"];
+const REQUIRED = ["pre-commit", "commit-msg", "pre-push"];
 
 const missing = REQUIRED.filter((h) => !existsSync(join(ROOT, HOOKS, h)));
 if (missing.length > 0) {

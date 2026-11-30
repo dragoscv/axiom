@@ -1,0 +1,9 @@
+#!/bin/sh
+# AXIOM commit-msg: enforce Conventional Commits so the CHANGELOG can be generated from history
+# (release.ripple). Rules: commitlint.config.mjs.
+# Installed by: node scripts/install-hooks.mjs  (sets core.hooksPath=.githooks)
+# Bypass once with: git commit --no-verify
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+node "$root/scripts/commit-msg-convention.mjs" "$1"
