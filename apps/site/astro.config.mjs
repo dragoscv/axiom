@@ -95,12 +95,31 @@ export default defineConfig({
         },
         { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
         { tag: "meta", attrs: { name: "twitter:image", content: `${site}${base}/og.png` } },
+        { tag: "link", attrs: { rel: "apple-touch-icon", href: `${site}${base}/apple-touch-icon.png` } },
+        { tag: "link", attrs: { rel: "manifest", href: `${site}${base}/site.webmanifest` } },
         {
-          // Wide tables scroll horizontally: give each overflowing one keyboard access
-          // (WCAG 2.1.1; axe scrollable-region-focusable).
+          // No-JS fallback: the theme switch and the search modal are JS-only, so hide them
+          // rather than leave dead controls on every page when scripting is off. The mobile
+          // menu still works (the Popover API needs no script) and every page is server-rendered.
+          tag: "noscript",
+          content: "<style>site-search,starlight-theme-select{display:none!important}</style>",
+        },
+        {
+          // Wide tables and diagrams scroll horizontally: give each overflowing one keyboard
+          // access (WCAG 1.4.10 reflow, 2.1.1; axe scrollable-region-focusable).
+          // A single measurement at DOMContentLoaded is not enough: a table is only wider than
+          // its column once the web font has replaced the fallback, so the pass runs again on
+          // load, after `document.fonts.ready` and on resize. Idempotent, and it never removes
+          // an attribute it added.
+          //
+          // Every run ENDS by marking the page ready (`<html data-ax-scroll-ready="1">`), so a
+          // harness can wait for a SETTLED pass instead of sampling mid-flight — the CI axe pass
+          // (scripts/site-a11y.mjs) saw 1 violation where the settled cloud capture saw 0
+          // (docs/research/2026-11-29-rc4-visual-capture.md) purely by measuring before this pass
+          // had run with the real font.
           tag: "script",
           content:
-            "addEventListener('DOMContentLoaded',()=>{for(const t of document.querySelectorAll('.sl-markdown-content table')){if(t.scrollWidth>t.clientWidth){t.tabIndex=0;if(!t.hasAttribute('aria-label'))t.setAttribute('aria-label',(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)')}}})",
+            "const tagScrollable=()=>{const tag=(el,label)=>{if(el.scrollWidth>el.clientWidth){el.tabIndex=0;if(!el.hasAttribute('aria-label'))el.setAttribute('aria-label',label+', scrollable')}};for(const t of document.querySelectorAll('.sl-markdown-content table'))tag(t,(t.querySelector('th')?.textContent?.trim()||'Table')+' (scrollable table)');for(const d of document.querySelectorAll('.ax-pipeline'))tag(d,'Pipeline diagram');for(const m of document.querySelectorAll('.mermaid'))tag(m,'Diagram');document.documentElement.dataset.axScrollReady='1'};addEventListener('DOMContentLoaded',tagScrollable);addEventListener('load',tagScrollable);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(tagScrollable);let tagTimer;addEventListener('resize',()=>{clearTimeout(tagTimer);tagTimer=setTimeout(tagScrollable,150)});",
         },
         {
           tag: "meta",
@@ -140,6 +159,14 @@ export default defineConfig({
         { label: "Specifications", items: [{ autogenerate: { directory: "spec" } }] },
         // docs/research/** is not published (sync-docs EXCLUDE_DIRS) — it links to GitHub.
         { label: "Design", items: [{ autogenerate: { directory: "design" } }] },
+        {
+          label: "Legal",
+          items: [
+            { label: "Privacy", link: "/privacy/" },
+            { label: "Licences", link: "/licences/" },
+            { label: "License policy", link: "/legal/license-policy/" },
+          ],
+        },
       ],
       plugins: [
         starlightGitHubAlerts(),

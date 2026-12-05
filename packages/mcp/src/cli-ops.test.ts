@@ -88,22 +88,29 @@ describe.skipIf(!hasDist)("cli ops verbs (dist/cli.js)", () => {
     expect((await run(["init", "--root", repo.root, "--harness", "emacs"])).code).toBe(2);
   });
 
-  it("doctor --json on an init'ed root has no fail (exit 0); an interrupted journal → exit 2", async () => {
-    await run(["init", "--root", repo.root, "--profile-name", "demo"]);
-    // Hermetic: whatever global `axiom` this machine has (an older one fails `bin.profile` on the
-    // 2.5.0 gate profile, by design) must not decide this test — PATH holds only node's directory.
-    const noGlobalBin = { PATH: dirname(process.execPath), Path: dirname(process.execPath) };
-    const ok = await run(["doctor", "--root", repo.root, "--json"], noGlobalBin);
-    expect(ok.code, ok.stdout).toBe(0);
-    const checks = json<{ checks: { id: string; status: string }[] }>(ok).checks;
-    expect(checks.filter((c) => c.status === "fail")).toEqual([]);
+  it("doctor --json on an init'ed root: only hook.bin fails (exit 2); an interrupted journal → exit 2", async () => {
+    // Hermetic PATH for the WHOLE test: it holds only node's own directory, so neither this
+    // machine's global `axiom` (an older one fails `bin.profile` on the 2.5.0 gate profile, by
+    // design) nor its absence on a clean CI runner can decide the verdict. `init` wires the bare
+    // program name (`axiom gate …`) whatever the PATH, and every call below must judge that wiring
+    // under the same, machine-independent conditions.
+    const hermetic = { PATH: dirname(process.execPath), Path: dirname(process.execPath) };
+    await run(["init", "--root", repo.root, "--profile-name", "demo"], hermetic);
+    const ok = await run(["doctor", "--root", repo.root, "--json"], hermetic);
+    const checks = json<{ checks: { id: string; status: string; message: string }[] }>(ok).checks;
+    // The ONE expected failure: a hermetic PATH has no `axiom`, and `init` wired the bare name, so
+    // the wired gate commands genuinely cannot run — `hook.bin: fail` is the honest verdict (and
+    // `ok: false`, so doctor exits 2). The `bin` check warns about the same fact without failing.
+    expect(checks.filter((c) => c.status === "fail").map((c) => c.id)).toEqual(["hook.bin"]);
+    expect(checks.find((c) => c.id === "hook.bin")?.message).toContain("cannot run");
+    expect(ok.code, ok.stdout).toBe(2);
     expect(checks.find((c) => c.id === "gate.latency")?.status).toBe("ok");
     const digest = `sha256:${"ab".repeat(32)}` as const;
     await writeJournal(repo.root, {
       ...newJournal(digest, [{ path: "a.txt", op: "create", done: false }]),
       phase: "committing",
     });
-    const bad = await run(["doctor", "--root", repo.root, "--json"], noGlobalBin);
+    const bad = await run(["doctor", "--root", repo.root, "--json"], hermetic);
     expect(bad.code).toBe(2);
     const j = json<{ ok: boolean; checks: { id: string; status: string }[] }>(bad);
     expect(j.ok).toBe(false);

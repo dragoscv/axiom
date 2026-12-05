@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckRef } from "@codai/axiom-schema";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GUARD_POOL_SIZE, runChecks } from "../run.js";
 import { makeBundle, profileWith } from "../test-helpers.test-helpers.js";
 import { GuardExternalParams, guardEnv, parseLegacyText, resolveGuardCommand } from "./guard.js";
@@ -13,6 +14,42 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "
 /** Wall-clock upper bound, ×5 on CI or a loaded box (AXIOM_LOADED_BOX). */
 const perfBound = (ms: number): number =>
   ms * (process.env.CI || process.env.AXIOM_LOADED_BOX ? 5 : 1);
+
+/**
+ * Load-aware wall-clock budget — a budget, never an assertion.
+ *
+ * Measured 2026-11-29: at the default `pnpm test` parallelism on a busy machine
+ * "stdin: none → guard sees empty stdin" and "legacy text is rejected unless legacyText: true"
+ * hit vitest's 5 s default `testTimeout` ("Test timed out in 5000ms", never a wrong verdict);
+ * each spawns a child guard process per call. The same file passes alone on an idle slot, so the
+ * budget fit an idle machine only.
+ *
+ * Mirrors scripts/check-cold-start.mjs / scripts/check-gate-latency.mjs: time a bare `node -e 0`
+ * (7 runs, median) and scale the budget by how slow the machine itself is. A 60 ms median is an
+ * idle box (factor 1); anything above scales the budget, capped at 8. Assertions are never scaled.
+ */
+function nodeStartMedianMs(): number {
+  const samples: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const t0 = performance.now();
+    spawnSync(process.execPath, ["-e", "0"], { timeout: 10_000 });
+    samples.push(performance.now() - t0);
+  }
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)] ?? 0;
+}
+
+/** Wall-clock budget multiplier: 1 when `node -e 0` starts in ≤ 60 ms, up to 8 on a loaded box. */
+const LOAD_FACTOR = Math.min(8, Math.max(1, nodeStartMedianMs() / 60));
+/** vitest's default `testTimeout` (packages/checks/vitest.config.ts sets none), scaled by the load. */
+const TIMEOUT_MS = 5_000 * LOAD_FACTOR;
+
+// Budgets are raised here for the whole file. A per-test third `it(...)` argument was deliberately
+// not used: Biome only hugs the 2-argument `it(name, async () => {})` test-call shape, so any third
+// argument makes it expand the call and re-indent the body — rewriting the assertions this change
+// must leave byte-identical. `vi.setConfig` touches no test body, and on an idle box TIMEOUT_MS
+// equals vitest's 5 s default, so nothing changes there.
+vi.setConfig({ testTimeout: TIMEOUT_MS });
 
 let root: string;
 let outside: string;
@@ -143,25 +180,23 @@ describe("guard.external output mapping", () => {
     expect(r.findings).toEqual([]);
     expect(r.providers.find((p) => p.name === "guard")?.status).toBe("ok");
   });
-  it("fail.mjs (exit 1 + JSON) → findings mapped, severity from output or check", async () => {
+  it("A1-10: fail.mjs (exit 1 + valid JSON) → ERR_GUARD_OUTPUT, never a pass", async () => {
     const r = await run({ command: "fail.mjs" });
-    expect(r.verdict).toBe("fail");
-    expect(r.findings.map((f) => [f.id, f.severity, f.path ?? ""])).toEqual([
-      ["lint.note", "error", ""],
-      ["lint.todo", "error", "src/a.ts"],
-    ]);
-    expect(r.findings[0]?.facts.n).toBe(1);
-    expect(r.findings[1]?.predicate).toBe("guard.external");
-    // S-408: every guard finding carries the raw process evidence for audit.
-    const ev = r.findings[0]?.facts.evidence as {
-      exitCode: number;
-      stdout: string;
-      stderr: string;
-    };
+    expect(r.verdict).toBe("error");
+    const ev = r.findings[0]?.facts.evidence as { exitCode: number; stdout: string };
     expect(ev.exitCode).toBe(1);
+    expect(r.findings).toHaveLength(1);
+    expect(code(r)).toBe("ERR_GUARD_OUTPUT");
+    expect(r.providers.find((p) => p.name === "guard")?.status).toBe("error");
+    // the raw process evidence stays attached for audit (S-408)
     expect(ev.stdout).toContain('"lint.todo"');
-    expect(typeof ev.stderr).toBe("string");
-    expect(r.findings[1]?.facts.evidence).toEqual(ev);
+  });
+  it("A1-10: ok-then-crash.mjs (exit 3, ok:true on stdout) → ERR_GUARD_OUTPUT", async () => {
+    const r = await run({ command: "ok-then-crash.mjs" });
+    expect(r.verdict).toBe("error");
+    expect(code(r)).toBe("ERR_GUARD_OUTPUT");
+    const ev = r.findings[0]?.facts.evidence as { exitCode: number };
+    expect(ev.exitCode).toBe(3);
   });
   it("bad-output.mjs (exit 0, non-JSON) → ERR_GUARD_OUTPUT, fail closed", async () => {
     const r = await run({ command: "bad-output.mjs" });
@@ -297,25 +332,31 @@ describe("guard.external output mapping", () => {
     const r = await run({ command: "ok.mjs", cwd: "staging" });
     expect(code(r)).toBe("ERR_PREDICATE_PARAMS");
   });
-  it("check severity re-labels non-provider findings", async () => {
-    const r = await runChecks({
-      bundle,
-      root,
-      allowGuards: true,
-      profile: profileWith(
-        [
-          {
-            id: "g",
-            predicate: "guard.external",
-            params: { command: "fail.mjs" } as never,
-            severity: "warn",
-          },
-        ],
-        { allowGuards: true },
-      ),
-    });
-    expect(r.verdict).toBe("pass");
-    expect(r.findings.every((f) => f.severity === "warn")).toBe(true);
+  it("A1-10/A1-23: a non-provider guard finding keeps its own severity, the CheckRef may only tighten", async () => {
+    // env-leak.mjs exits 0 and reports ok:false with one finding (no exit-code involvement).
+    const withSeverity = (severity: "error" | "warn") =>
+      runChecks({
+        bundle,
+        root,
+        allowGuards: true,
+        profile: profileWith(
+          [
+            {
+              id: "g",
+              predicate: "guard.external",
+              params: { command: "env-leak.mjs" } as never,
+              severity,
+            },
+          ],
+          { allowGuards: true },
+        ),
+      });
+    const strict = await withSeverity("error");
+    expect(strict.verdict).toBe("fail");
+    expect(strict.findings[0]?.id).toBe("env");
+    const warn = await withSeverity("warn");
+    expect(warn.verdict).toBe("pass");
+    expect(warn.findings.every((f) => f.severity === "warn")).toBe(true);
   });
 });
 

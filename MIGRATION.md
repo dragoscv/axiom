@@ -5,6 +5,49 @@
 - [From 2.x to 3.0](#from-2x-to-30) — new `apiVersion`, one policy file.
 - [From v1 (1.0.x) to v2](#migrating-from-axiom-v1-10x-to-v2) — the rewrite.
 
+## From 3.x to 4.0
+
+**Nothing you stored with 3.x stops working.** `apiVersion` stays `axiom.codai.ro/v3` and the
+policy file `version` stays `3`, so manifests, bundles, `.axiom/axiom.json` and check profiles
+written by 3.x keep being read. What changes is the **policy model** and the gate's posture — the
+three behaviours D-47 listed as inverted are why 4.0 is a major.
+
+### Repository policy is a floor, not a choice
+
+- `check`, `apply` and the MCP tools take the repository policy (`.axiom/axiom.json`, plus the
+  user/org layers) as a **floor**. A plan check or `--profile <file>` may only add checks or
+  tighten one; it can no longer replace what the repository asked for.
+- A plan check whose `id` equals a profile check must be structurally identical, otherwise the
+  run fails with `ERR_POLICY_FLOOR`. A plan check with predicate `guard.external` is refused
+  unless the profile sets `facts.allowPlanGuards: true`.
+- `axiom.json` without a `gate` key (or `gate: {}`) now falls through to
+  `.axiom/gate-profile.json` and then to the built-in default. It can never yield an empty deny
+  list — in 3.0 that turned the gate off.
+
+### Self-protection is built in
+
+`.axiom/**` (policy, journal, CAS) and the hook files the gate is wired through are protected in
+**every** mode, including `warn`; the built-in `default` check profile denies `.git/**`. There is
+no setting that turns this off.
+
+### Legacy files still work
+
+`.axiom/gate-profile.json`, `.axiom/profiles/*.json` and `~/.axiom/gate-profile.json` keep being
+read, with ONE deprecation warning per run. `axiom migrate --profile` writes the new file.
+
+### Command surface
+
+The short verbs (`axiom compile`, `axiom check`, `axiom apply`, …) remain as hidden aliases, so a
+hook file written by 3.x (`axiom gate --stdin --format claude`) keeps working unchanged.
+
+`axiom setup init` with no flags now writes `.axiom/axiom.json` — the portable `core` command
+pack, `mode: "enforce"`, `undo: true`, `record: true` — instead of pinning an MCP server version
+and shipping a house rule pack; `axiom setup init --user` installs for the current user across
+repositories, `setup off|on` toggles an existing wiring and `setup remove` takes it back out.
+New verbs: `try`, `explain '<verb or path>'`, `licenses`, `demo incidents`,
+`journal sessions|undo last|verify --decisions|rotate`, `allow-once`, `setup suggest`,
+`setup pin-policy`.
+
 ## From 2.x to 3.0
 
 Nothing you stored with 2.x stops working: every 3.x release keeps reading the 2.x

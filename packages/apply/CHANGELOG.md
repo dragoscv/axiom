@@ -1,5 +1,12 @@
 # @codai/axiom-apply
 
+## 4.0.0
+
+### Patch Changes
+
+- @codai/axiom-canon@4.0.0
+  - @codai/axiom-schema@4.0.0
+
 ## 3.0.0
 
 ### Major Changes

@@ -1,6 +1,6 @@
 # GitHub Action — `dragoscv/axiom/action`
 
-*Fail a pull request whose tree does not match an AXIOM manifest, optionally upload an in-toto attestation and post one sticky PR summary comment. Inputs, outputs, permissions, the `@v3` moving tag.*
+*Fail a pull request whose tree does not match an AXIOM manifest, optionally upload an in-toto attestation and post one sticky PR summary comment. Inputs, outputs, permissions, the `@v4` moving tag.*
 
 The composite action in [`action/action.yml`](../../action/action.yml) installs `@codai/axiom-mcp`
 on the runner, runs `axiom verify <bundle> --tree <root>` and, with `attest: true`, hands the
@@ -12,7 +12,7 @@ sequenceDiagram
   accTitle: GitHub Action flow
   accDescr: The action verifies the tree against the journal, runs checks, attests and can post a pull request summary.
   participant PR as pull_request
-  participant A as dragoscv/axiom/action@v3
+  participant A as dragoscv/axiom/action@v4
   participant N as npm
   participant AT as actions/attest
   participant GH as GitHub attestations · Sigstore
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dragoscv/axiom/action@v3
+      - uses: dragoscv/axiom/action@v4
         id: axiom
         with:
           bundle: .axiom/manifests/<hex>.json   # the bundle the agent applied
@@ -157,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dragoscv/axiom/action@v3
+      - uses: dragoscv/axiom/action@v4
         with:
           bundle: .axiom/manifests/<hex>.json
           attest: true
@@ -207,21 +207,22 @@ the manifest digest — the JCS bytes of `bundle.manifest` — as shown in
 > ([signing.md](../guides/signing.md)), which says *who produced the manifest*. Use both when you
 > need both.
 
-## Versioning of the action — `@v3`
+## Versioning of the action — `@v4`
 
-`@v3` is a **moving tag**: `release.yml` (job `action-tag`) moves `v<major>` to a release only
-when that release is the highest `v<major>.x.y` tag (`git tag -l 'v3.*' --sort=-v:refname`), so a
+`@v4` is a **moving tag**: `release.yml` (job `action-tag`) moves `v<major>` to a release only
+when that release is the highest `v<major>.x.y` tag (`git tag -l 'v4.*' --sort=-v:refname`), so a
 late hotfix of an older minor never drags it backwards, and prereleases never move it (D-31,
-S-1322). Each major has its own tag: 3.x releases never touch `@v2`, which stays on the last
-2.x release (2.7.x patches still move it). `@v3` installs `@codai/axiom-mcp@3` by default. For a
-reproducible pin use a full tag (`@v3.0.0`) or a commit SHA, and pin `version:` to an exact npm
+S-1322). Each major has its own tag: 4.x releases never touch `@v3`, which stays on the last
+3.x release (3.0.x patches still move it, and 2.7.x patches still move `@v2`). `@v4` installs
+`@codai/axiom-mcp@<major>` by default. For a
+reproducible pin use a full tag (`@v4.0.0`) or a commit SHA, and pin `version:` to an exact npm
 version as well:
 
 ```yaml
-- uses: dragoscv/axiom/action@<sha>   # v3.0.0
+- uses: dragoscv/axiom/action@<sha>   # v4.0.0
   with:
     bundle: .axiom/manifests/<hex>.json
-    version: 3.0.0
+    version: 4.0.0
 ```
 
 The inner `actions/attest` and `github/codeql-action/upload-sarif` steps are themselves pinned to

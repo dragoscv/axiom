@@ -9,7 +9,6 @@
       "@codai/axiom-axm-lsp",
       "@codai/axiom-canon",
       "@codai/axiom-checks",
-      "@codai/axiom-emitters-web",
       "@codai/axiom-hook-darwin-arm64",
       "@codai/axiom-hook-darwin-x64",
       "@codai/axiom-hook-linux-arm64",

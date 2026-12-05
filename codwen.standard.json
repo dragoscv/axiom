@@ -1,12 +1,8 @@
 {
   "$schema": "https://standard.codwen.com/schema/codwen.standard.json",
   "standard": "^1.2.0",
-  "profiles": [
-    "core"
-  ],
-  "surfaces": [
-    "*"
-  ],
+  "profiles": ["core"],
+  "surfaces": ["*"],
   "facets": {},
   "off": [],
   "attestations": {

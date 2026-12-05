@@ -1,12 +1,14 @@
 /**
- * `axiom doctor` (S-702): is this machine + root wired correctly? Each check is `ok | warn | fail`
- * with a message and a fix hint. Read-only apart from spawning the gate (which never writes).
- * Exit contract (cli-main): 0 when no check failed, 2 when any did — warnings never fail.
+ * `axiom doctor` (S-702): is this machine + root wired correctly? Each check is
+ * `ok | warn | fail | skip` with a message and a fix hint. Read-only apart from spawning the gate
+ * (which never writes). Exit contract (cli-main): 0 when no check failed, 2 when any did —
+ * warnings and skips never fail.
  */
 import { execFile, spawn } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { journalStatus, lockStatus, verifyChain } from "@codai/axiom-apply";
 import { loadProfile } from "@codai/axiom-checks";
 import { DAEMON_PROTOCOL, HEALTH_PATH, readDaemonState } from "./daemon-proto.js";
@@ -14,6 +16,9 @@ import { GateProfileSchema } from "./gate.js";
 import { findHookLogs, type HookLogStats, readHookLogStats } from "./hooklog.js";
 import {
   ASK_MIN_VERSION,
+  AXIOM_MCP_MAJOR,
+  AXIOM_PKG_RE,
+  axiomMcpSpecMajor,
   type BinLocator,
   binAtLeast,
   CLAUDE_HOOK_ENTRY,
@@ -23,13 +28,16 @@ import {
   defaultHealthFetch,
   GATE_COMMAND_RE,
   GITIGNORE_LINES,
+  gateCommandsOf,
   type HealthFetcher,
+  hookArgvOf,
   INIT_FILES,
   isAxiomGateHook,
   isAxiomPostEntry,
   isCopilotPostEntry,
   isExecOnlyGateEntry,
   POST_MIN_VERSION,
+  resolveHookProgram,
   STEER_MIN_VERSION,
 } from "./init.js";
 import { realDir } from "./roots.js";
@@ -45,19 +53,28 @@ export {
   STEER_MIN_VERSION,
 };
 
-export type CheckStatus = "ok" | "warn" | "fail";
+export type CheckStatus = "ok" | "warn" | "fail" | "skip";
 
 export interface DoctorCheck {
   id: string;
   status: CheckStatus;
   message: string;
   hint?: string;
+  /** This check has an allow-listed remedy `doctor --fix` can run (additive field). */
+  fixable?: boolean;
+  /** The remedy `doctor --fix` would run (an action/argv string, never a secret). */
+  fix?: string;
 }
 
 export interface DoctorResult {
   root: string;
   ok: boolean;
   checks: DoctorCheck[];
+  /**
+   * Present only when the caller asked for `--fix` AND at least one remedy was considered: what
+   * each remedy did (before -> after). Absent otherwise, so a read-only run is unchanged.
+   */
+  fixes?: FixOutcome[];
 }
 
 /** 80 % of the 5 s hook timeout every harness applies (and then fails OPEN). */
@@ -102,35 +119,63 @@ export interface DoctorOptions {
   hookLogs?: readonly string[] | undefined;
   /** Test seam for `node.onPath`. */
   locateNode?: NodeLocator;
+  /**
+   * Run the allow-listed remedies for the checks that carry `fixable`. OFF unless set: only
+   * `cli-main.ts`'s `cmdDoctor` sets it (from `--fix`), so no read-only path — `gate`, `stats`,
+   * `explain`, a hook invocation or a plain `doctor` — can ever spawn a process or write a file.
+   */
+  fix?: boolean;
+  /** Where `--fix` progress goes (the exact command before it runs). Default: discarded. */
+  fixLog?: (line: string) => void;
+  /** Test seam: the fix command runner. Default `execFile` with an argv array (never a shell). */
+  runFixCommand?: FixCommandRunner;
 }
 
 function check(id: string, status: CheckStatus, message: string, hint?: string): DoctorCheck {
   return hint === undefined ? { id, status, message } : { id, status, message, hint };
 }
 
+/** A check the doctor can repair itself: `doctor --fix` runs exactly `fix` for it. */
+function fixable(
+  id: string,
+  status: CheckStatus,
+  message: string,
+  hint: string,
+  fix: string,
+): DoctorCheck {
+  return { id, status, message, hint, fixable: true, fix };
+}
+
 export function spawnGateProbe(command: readonly string[]): GateProbe {
   const [file, ...args] = command;
-  return (root, payload) =>
+  const exe = file ?? "";
+  /** One probe run; `stderr` is drained (never kept whole) so a chatty gate cannot block. */
+  const run = (
+    root: string,
+    payload: string,
+    extra: readonly string[],
+  ): Promise<{ ms: number; exit: number; denied: boolean; stderr: string }> =>
     new Promise((resolve, reject) => {
-      if (file === undefined) {
-        reject(new Error("empty gate command"));
-        return;
-      }
       const t0 = performance.now();
-      const child = spawn(file, [...args, "gate", "--stdin"], {
+      const child = spawn(exe, [...args, "gate", "--stdin", ...extra], {
         cwd: root,
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
       let out = "";
+      let err = "";
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (c: string) => {
         if (out.length < 65_536) out += c;
       });
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (c: string) => {
+        if (err.length < 4096) err += c;
+      });
       const timer = setTimeout(() => child.kill(), GATE_HOOK_TIMEOUT_MS * 2);
-      child.once("error", (err) => {
+      child.once("error", (error) => {
         clearTimeout(timer);
-        reject(err);
+        reject(error);
       });
       child.once("close", (code) => {
         clearTimeout(timer);
@@ -138,10 +183,21 @@ export function spawnGateProbe(command: readonly string[]): GateProbe {
           ms: performance.now() - t0,
           exit: code ?? -1,
           denied: /"permissionDecision"\s*:\s*"deny"/.test(out),
+          stderr: err,
         });
       });
       child.stdin.end(payload);
     });
+  return async (root, payload) => {
+    if (file === undefined) throw new Error("empty gate command");
+    // DX-18: the probe's own decisions must not reach the journal (contract §6: the caller passes
+    // `dryRun`). An INSTALLED gate older than 4.0 rejects the flag, so retry without it — the probe
+    // then journals exactly as it always did instead of reporting "probe did not run".
+    const first = await run(root, payload, ["--dry-run"]);
+    const rejected = first.exit !== 0 && /Unknown option '--dry-run'|ERR_USAGE/.test(first.stderr);
+    const r = rejected ? await run(root, payload, []) : first;
+    return { ms: r.ms, exit: r.exit, ...(r.denied ? { denied: true } : {}) };
+  };
 }
 
 function p95(samples: readonly number[]): number {
@@ -207,6 +263,61 @@ export async function readJsonFile(
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Tool names declared by the committed `spec/tools.json`, or `undefined` when it is malformed. */
+function specToolNames(doc: unknown): string[] | undefined {
+  if (!Array.isArray(doc)) return undefined;
+  const names: string[] = [];
+  for (const entry of doc) {
+    if (!isRecord(entry) || typeof entry.name !== "string") return undefined;
+    names.push(entry.name);
+  }
+  return names;
+}
+
+/**
+ * S-1409: does the catalogue this build SERVES match the committed `spec/tools.json`? The spec is
+ * GENERATED from the registry (`pnpm --filter @codai/axiom-mcp build:spec`) and is what consumers
+ * read; when the binary serves a different tool set than the file on disk the drift is silent and
+ * shows up in someone else's harness. A drift is a warning, never a failure (a stale spec does not
+ * break an install), and an unreadable spec is a skip, not a fault.
+ *
+ * `served` is the tool-name list a server instance advertises; the default is this build's full
+ * registry, which is what the package ships.
+ */
+export async function checkSpecTools(served?: readonly string[]): Promise<DoctorCheck> {
+  const names = served ?? (await import("./tools.js")).TOOL_DEFS.map((t) => t.name);
+  const abs = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "spec", "tools.json");
+  const file = await readJsonFile(abs);
+  if (file === undefined) return check("spec.tools", "skip", `no committed spec at ${abs}`);
+  if (file.error !== undefined) {
+    return check("spec.tools", "skip", `committed ${abs} unreadable: ${file.error}`);
+  }
+  const specNames = specToolNames(file.doc);
+  if (specNames === undefined) {
+    return check("spec.tools", "skip", `committed ${abs} is not an array of { name } entries`);
+  }
+  const servedSet = new Set(names);
+  if (servedSet.size === specNames.length && specNames.every((n) => servedSet.has(n))) {
+    return check(
+      "spec.tools",
+      "ok",
+      `served catalogue matches spec/tools.json (${specNames.length} tools)`,
+    );
+  }
+  const specSet = new Set(specNames);
+  const differing = [...new Set([...servedSet, ...specNames])].filter(
+    (n) => specSet.has(n) !== servedSet.has(n),
+  );
+  const shown = differing.slice(0, 5).join(", ");
+  const more = differing.length > 5 ? ` (+${differing.length - 5} more)` : "";
+  return check(
+    "spec.tools",
+    "warn",
+    `served ${servedSet.size} tool(s), spec has ${specNames.length} — differing: ${shown}${more}`,
+    "regenerate the committed spec: pnpm --filter @codai/axiom-mcp build:spec",
+  );
 }
 
 const NPX_RE = /\bnpx\b/;
@@ -284,24 +395,31 @@ function flatWired(events: readonly string[]): (doc: unknown) => boolean {
 
 type Bin = Awaited<ReturnType<BinLocator>>;
 
+/** The remedy the `bin` check names, pinned to the version this CLI runs. */
+function binFix(version: string): string {
+  return `npm install -g @codai/axiom-mcp@${version}`;
+}
+
 function checkBin(opts: DoctorOptions, bin: Bin): DoctorCheck {
   if (bin === undefined) {
-    return check(
+    return fixable(
       "bin",
       "warn",
       "global `axiom` is not on PATH — hooks calling `axiom gate` will fail (and harnesses fail open)",
       "npm install -g @codai/axiom-mcp",
+      binFix(opts.version),
     );
   }
   if (bin.version === undefined) {
     return check("bin", "warn", `axiom at ${bin.path}; version unknown`);
   }
   if (bin.version !== opts.version) {
-    return check(
+    return fixable(
       "bin",
       "warn",
       `global axiom ${bin.version} (${bin.path}) differs from this CLI ${opts.version}`,
       "npm install -g @codai/axiom-mcp@latest",
+      binFix(opts.version),
     );
   }
   return check("bin", "ok", `axiom ${bin.version} at ${bin.path}`);
@@ -631,6 +749,8 @@ async function checkHooks(
     }
   }
   out.push(...(await checkClineHooks(root, platform)));
+  const wired = await checkWiredHook(root, platform);
+  if (wired !== undefined) out.push(wired);
   if (out.length === 0) {
     out.push(
       check("hook", "warn", "no PreToolUse hook config found for any harness", "axiom init"),
@@ -643,14 +763,96 @@ async function checkHooks(
     } else {
       const has =
         isRecord(mcp.doc) && isRecord(mcp.doc.servers) && mcp.doc.servers.axiom !== undefined;
-      out.push(
-        has
-          ? check("mcp.vscode", "ok", `${INIT_FILES.mcp} declares servers.axiom`)
-          : check("mcp.vscode", "warn", `${INIT_FILES.mcp} has no servers.axiom`, "axiom init"),
-      );
+      if (!has) {
+        out.push(
+          check("mcp.vscode", "warn", `${INIT_FILES.mcp} has no servers.axiom`, "axiom init"),
+        );
+      } else {
+        // A3-2/DX-3: `axiom init` used to pin `@codai/axiom-mcp@2`, i.e. the unsupported 2.x server
+        // that cannot read a 3.0+ plan or profile. Say which major the entry actually resolves.
+        const entry = (mcp.doc as { servers: { axiom: unknown } }).servers.axiom;
+        const spec =
+          isRecord(entry) && Array.isArray(entry.args)
+            ? entry.args.find((a): a is string => typeof a === "string" && AXIOM_PKG_RE.test(a))
+            : undefined;
+        const pinned = spec === undefined ? undefined : axiomMcpSpecMajor(spec);
+        if (pinned !== undefined && Number(pinned) < Number(AXIOM_MCP_MAJOR)) {
+          out.push(
+            check(
+              "mcp.vscode",
+              "fail",
+              `${INIT_FILES.mcp} runs ${spec} (major ${pinned}); this build is ${AXIOM_MCP_MAJOR}.x`,
+              "axiom init --upgrade",
+            ),
+          );
+        } else if (pinned !== undefined && pinned !== AXIOM_MCP_MAJOR) {
+          out.push(
+            check(
+              "mcp.vscode",
+              "warn",
+              `${INIT_FILES.mcp} runs ${spec} (major ${pinned}); this build is ${AXIOM_MCP_MAJOR}.x`,
+            ),
+          );
+        } else {
+          out.push(check("mcp.vscode", "ok", `${INIT_FILES.mcp} declares servers.axiom`));
+        }
+      }
     }
   }
   return out;
+}
+
+/** Hook documents that can carry a PreToolUse gate command (kept in step with INIT_FILES). */
+const WIRED_HOOK_FILES = [
+  INIT_FILES.copilotHook,
+  INIT_FILES.claudeSettings,
+  INIT_FILES.cursorHooks,
+  INIT_FILES.devinHooks,
+  INIT_FILES.windsurfHooks,
+  INIT_FILES.codexHooks,
+  INIT_FILES.geminiSettings,
+] as const;
+
+/**
+ * S-1413: resolve the program of every gate command the hook documents DECLARE. Looking at the
+ * wiring is not enough — `setup init --daemon` used to write a bare `axiom-hook`, which npm never
+ * puts on PATH, so every PreToolUse call failed while every other check stayed green (A3-3). A
+ * command whose program cannot be resolved is a fail, with the command in the message.
+ *
+ * S-1427: only the commands THAT platform's harness would run are judged. One entry spells the
+ * call three ways (`command`, `bash`, `powershell`) and the `powershell` one names the `axiom.cmd`
+ * cmd-shim, which `npm i -g` creates on Windows only — resolving it on Linux/macOS failed a
+ * correct install while the command the harness actually runs resolved fine (`commandKeyRunsOn`).
+ */
+async function checkWiredHook(
+  root: string,
+  platform: NodeJS.Platform,
+): Promise<DoctorCheck | undefined> {
+  const missing: string[] = [];
+  let resolved: string | undefined;
+  for (const rel of WIRED_HOOK_FILES) {
+    const r = await readJsonFile(path.join(root, rel));
+    if (r?.doc === undefined) continue;
+    for (const command of gateCommandsOf(r.doc, platform)) {
+      const program = hookArgvOf(command)[0];
+      if (program === undefined) continue;
+      const found = await resolveHookProgram(program);
+      if (found === undefined) missing.push(`${rel}: ${command}`);
+      else resolved ??= `${program} -> ${found}`;
+    }
+  }
+  if (missing.length > 0) {
+    return fixable(
+      "hook.bin",
+      "fail",
+      `${missing.length} wired gate command(s) cannot run: ${missing.join("; ")} - every tool call fails or is allowed unchecked`,
+      "axiom setup init --force",
+      "axiom setup init --force",
+    );
+  }
+  // Nothing wired: the caller's "no PreToolUse hook config found" warning covers it.
+  if (resolved === undefined) return undefined;
+  return check("hook.bin", "ok", `wired gate command resolves (${resolved})`);
 }
 
 async function isDirectory(abs: string): Promise<boolean> {
@@ -1093,6 +1295,230 @@ async function checkGitignore(root: string): Promise<DoctorCheck> {
       );
 }
 
+// ---- `doctor --fix` (S-1414) ------------------------------------------------------------------
+
+/**
+ * What one allow-listed remedy did, so `--fix` can report before -> after. A remedy never invents
+ * a command: it runs exactly the one the check it repairs already recommends.
+ */
+export interface FixOutcome {
+  /** The check this remedy repairs (`bin` | `hook.bin`). */
+  id: string;
+  /** The exact command/action (the planned one, when the remedy was refused). */
+  command: string;
+  /** `ran` executed and the check was re-run; `refused` never executed; `failed` executed non-zero. */
+  result: "ran" | "refused" | "failed";
+  /** The check's status before the remedy. */
+  before: CheckStatus;
+  /** The check's status after re-running it; absent when nothing ran. */
+  after?: CheckStatus;
+  /** Why it was refused/failed, or why the check is still not `ok`. */
+  reason?: string;
+}
+
+/** Runs one remedy as an argv array (never a shell). Test seam for `doctor-fix.test.ts`. */
+export type FixCommandRunner = (argv: readonly string[]) => Promise<{ exit: number }>;
+
+/** Budget for `npm install -g` (a cold registry round trip on a slow link). */
+export const FIX_INSTALL_TIMEOUT_MS = 300_000;
+
+const NPM_PKG = "@codai/axiom-mcp";
+
+/**
+ * The deterministic fix order: the global bin FIRST (the wired gate calls `axiom`, so the wiring
+ * fix needs a resolvable bin), then the repo wiring. The set is closed - only these ids exist.
+ */
+const FIX_IDS = ["bin", "hook.bin"] as const;
+type FixId = (typeof FIX_IDS)[number];
+
+interface FixContext {
+  opts: DoctorOptions;
+  root: string;
+  version: string;
+  env: NodeJS.ProcessEnv;
+  log: (line: string) => void;
+  run: FixCommandRunner;
+}
+
+const noLog = (): void => undefined;
+
+/** `npm install -g @codai/axiom-mcp@<version>` — the `bin` remedy, pinned to this CLI. */
+function installArgv(version: string): string[] {
+  return ["npm", "install", "-g", `${NPM_PKG}@${version}`];
+}
+
+/**
+ * Windows cannot `execFile` a `.cmd`/`.bat` shim (no shell is in play), so `cmd.exe` is spawned
+ * with a constant argv array instead — the same rule the OpenCode plugin's `gateArgv` follows.
+ * `cmd.exe` is named by its ABSOLUTE path: a hook (or a test) may run with a PATH that holds only
+ * the npm shim, and libuv resolves a bare `cmd.exe` through PATH (`spawn cmd.exe ENOENT`).
+ */
+function spawnArgv(program: string, args: readonly string[]): string[] {
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(program)) {
+    const root = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+    return [path.join(root, "System32", "cmd.exe"), "/d", "/s", "/c", program, ...args];
+  }
+  return [program, ...args];
+}
+
+function defaultFixCommandRunner(): FixCommandRunner {
+  return (argv) =>
+    new Promise((resolve, reject) => {
+      const [file, ...args] = argv;
+      if (file === undefined) {
+        reject(new Error("empty fix command"));
+        return;
+      }
+      execFile(
+        file,
+        args,
+        { timeout: FIX_INSTALL_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20 },
+        (err) => {
+          if (err === null) {
+            resolve({ exit: 0 });
+            return;
+          }
+          const code = (err as NodeJS.ErrnoException).code;
+          // `code` is a number for a non-zero exit, a string ("ENOENT") when it never started.
+          if (typeof code === "number") resolve({ exit: code });
+          else reject(err);
+        },
+      );
+    });
+}
+
+/** Re-run ONE check after its remedy, so the report reads before -> after. */
+async function recomputeCheck(id: FixId, ctx: FixContext): Promise<DoctorCheck> {
+  if (id === "bin") {
+    const bin = await (ctx.opts.locateBin ?? defaultBinLocator())();
+    return checkBin(ctx.opts, bin);
+  }
+  return (
+    (await checkWiredHook(ctx.root, ctx.opts.platform ?? process.platform)) ??
+    check("hook.bin", "ok", "no wired gate command to resolve")
+  );
+}
+
+/** A remedy's outcome plus the re-checked check that replaces it in the report. */
+interface FixStepResult {
+  outcome: FixOutcome;
+  /** The check after re-running it; absent when nothing ran. */
+  recheck?: DoctorCheck;
+}
+
+/** `bin`: (re)install the global CLI at the version this process runs. */
+async function fixBin(ctx: FixContext, before: DoctorCheck): Promise<FixStepResult> {
+  const argv = installArgv(ctx.version);
+  const command = argv.join(" ");
+  const base: Pick<FixOutcome, "id" | "command" | "before"> = {
+    id: "bin",
+    command,
+    before: before.status,
+  };
+  // Refuse BEFORE running anything when the environment cannot carry it out.
+  const npm = await resolveHookProgram("npm", ctx.env);
+  if (npm === undefined) {
+    ctx.log(`fix: refused ${command} - npm is not on PATH`);
+    return {
+      outcome: {
+        ...base,
+        result: "refused",
+        reason: `npm is not on PATH; run it yourself: ${command}`,
+      },
+    };
+  }
+  const full = spawnArgv(npm, argv.slice(1));
+  ctx.log(`fix: running ${full.join(" ")}`);
+  let exit: number;
+  try {
+    exit = (await ctx.run(full)).exit;
+  } catch (err) {
+    ctx.log(`fix: could not start ${full[0]} - ${(err as Error).message}`);
+    return {
+      outcome: {
+        ...base,
+        result: "failed",
+        reason: `could not start ${full[0]}: ${(err as Error).message}`,
+      },
+    };
+  }
+  if (exit !== 0) {
+    ctx.log(`fix: ${command} exited ${exit}`);
+    return { outcome: { ...base, result: "failed", reason: `${command} exited ${exit}` } };
+  }
+  const after = await recomputeCheck("bin", ctx);
+  ctx.log(`fix: bin ${before.status} -> ${after.status} (${after.message})`);
+  return {
+    outcome: {
+      ...base,
+      result: "ran",
+      after: after.status,
+      ...(after.status === "ok" ? {} : { reason: after.message }),
+    },
+    recheck: after,
+  };
+}
+
+/** `hook.bin`: re-run the repo wiring IN PROCESS (the `setup init --force` path), never a shell. */
+async function fixHookBin(ctx: FixContext, before: DoctorCheck): Promise<FixStepResult> {
+  const command = `axiom setup init --root ${ctx.root} --force`;
+  const base: Pick<FixOutcome, "id" | "command" | "before"> = {
+    id: "hook.bin",
+    command,
+    before: before.status,
+  };
+  ctx.log(`fix: running ${command}`);
+  try {
+    const { runInit } = await import("./init.js");
+    await runInit({ root: ctx.root, force: true });
+  } catch (err) {
+    ctx.log(`fix: ${command} failed - ${(err as Error).message}`);
+    return { outcome: { ...base, result: "failed", reason: (err as Error).message } };
+  }
+  const after = await recomputeCheck("hook.bin", ctx);
+  ctx.log(`fix: hook.bin ${before.status} -> ${after.status} (${after.message})`);
+  return {
+    outcome: {
+      ...base,
+      result: "ran",
+      after: after.status,
+      ...(after.status === "ok" ? {} : { reason: after.message }),
+    },
+    recheck: after,
+  };
+}
+
+/**
+ * Run the allow-listed remedies for the `fixable` checks: at most ONCE each, in `FIX_IDS` order.
+ * Reached only when `opts.fix === true` (set by `cmdDoctor` from `--fix`), so a read-only run
+ * cannot spawn, write or hit the network.
+ */
+async function applyFixes(
+  opts: DoctorOptions,
+  root: string,
+  checks: DoctorCheck[],
+): Promise<FixOutcome[]> {
+  const ctx: FixContext = {
+    opts,
+    root,
+    version: opts.version,
+    env: process.env,
+    log: opts.fixLog ?? noLog,
+    run: opts.runFixCommand ?? defaultFixCommandRunner(),
+  };
+  const outcomes: FixOutcome[] = [];
+  for (const id of FIX_IDS) {
+    const i = checks.findIndex((c) => c.id === id && c.fixable === true);
+    if (i === -1) continue;
+    const before = checks[i];
+    if (before === undefined) continue;
+    const step = id === "bin" ? await fixBin(ctx, before) : await fixHookBin(ctx, before);
+    if (step.recheck !== undefined) checks[i] = step.recheck;
+    outcomes.push(step.outcome);
+  }
+  return outcomes;
+}
+
 export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
   const checks: DoctorCheck[] = [];
   const st = await stat(opts.root).catch(() => undefined);
@@ -1172,6 +1598,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
 
   checks.push(...(await checkProfiles(root)));
   checks.push(await checkGitignore(root));
+  checks.push(await checkSpecTools());
   // S-1206: hooks that auto-answer MCP elicitation defeat the human-only confirm step.
   // Dynamic: elicit-audit imports stripJsonc from this module.
   const { auditElicitationHooks } = await import("./elicit-audit.js");
@@ -1192,6 +1619,15 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
       worst.length === 0 ? undefined : Math.max(...worst),
       timeout.ms,
     );
+  }
+  if (opts.fix === true) {
+    const fixes = await applyFixes(opts, root, checks);
+    if (fixes.length > 0) {
+      // A refused/failed remedy is never a silent no-op: it exits non-zero even when the check it
+      // repairs was only a warning (a missing `npm` leaves the user with the broken gate it found).
+      const unresolved = fixes.some((f) => f.result !== "ran");
+      return { root, ok: !unresolved && !checks.some((c) => c.status === "fail"), checks, fixes };
+    }
   }
   return { root, ok: !checks.some((c) => c.status === "fail"), checks };
 }

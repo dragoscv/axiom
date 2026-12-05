@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Startup script of an ephemeral AXIOM visual/a11y VM (launched by scripts/visual-cloud/run.mjs).
-# Boots from brivio's image family `brivio-e2e-runner` (Node, Playwright OS deps, gcloud).
+# Boots from the dedicated image family `axiom-visual-runner` (Node, gcloud, Playwright browsers).
 #
 # Contract — everything under gs://<bucket>/axiom/runs/<id>/:
-#   in:  config.env (BASE_URL, PW_VERSION, AXE_VERSION, SERVE_VERSION), capture.mjs, site.tgz (optional)
+#   in:  config.env (BASE_URL, PW_VERSION, AXE_VERSION, SERVE_VERSION, VSIX_NAME),
+#        capture.mjs, capture-vsix.mjs, site.tgz (optional), extension.vsix (optional)
 #   out: log (streamed every 15 s), results.tgz, meta.json, exit-code (written LAST)
 # The VM deletes itself in the EXIT trap; run.mjs also deletes it in `finally`
 # and --max-run-duration is the backstop.
+# Boots from the DEDICATED `axiom-visual-runner` image (S-1424), which carries
+# code-server in addition to Node/Playwright — that is what makes `--vsix` work.
 set -uo pipefail
 
 md() { curl -fsS -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/$1"; }
@@ -44,6 +47,7 @@ phase boot
 mkdir -p "$W/out" && cd "$W"
 gcloud storage cp -q "$RUN/config.env" "$W/config.env" || exit 1
 gcloud storage cp -q "$RUN/capture.mjs" "$W/capture.mjs" || exit 1
+gcloud storage cp -q "$RUN/capture-vsix.mjs" "$W/capture-vsix.mjs" 2>/dev/null || true
 set -a; . "$W/config.env"; set +a
 node --version
 
@@ -59,14 +63,29 @@ if gcloud storage cp -q "$RUN/site.tgz" /tmp/site.tgz 2>/dev/null; then
   phase served
 fi
 
-export PLAYWRIGHT_BROWSERS_PATH=/opt/axiom-visual/browsers CI=1
+# The browsers are BAKED at /opt/ms-playwright (bake-image.sh, world-readable) and work because
+# the baked revision is the PW_VERSION the runner pins. The install below is idempotent: it
+# downloads only when that exact revision is missing (stale image), and the OS deps are baked
+# too, so it drops --with-deps and stays a fallback rather than the normal path.
+export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright CI=1
 npm init -y >/dev/null
 npm install --no-audit --no-fund --loglevel=error "playwright@${PW_VERSION}" "@axe-core/playwright@${AXE_VERSION}" || exit 1
-npx playwright install --with-deps chromium >/tmp/pw-install.log 2>&1 || { tail -30 /tmp/pw-install.log; exit 1; }
+npx playwright install chromium >/tmp/pw-install.log 2>&1 || { tail -30 /tmp/pw-install.log; exit 1; }
 npx playwright --version
 phase install
 
 echo "capturing $BASE_URL"
 node capture.mjs --base "$BASE_URL" --out "$W/out"; echo $? > /tmp/cap-exit
 phase captured
+
+# VS Code extension capture (--vsix). Needs code-server from the image.
+if [ -n "${VSIX_NAME:-}" ]; then
+  command -v code-server >/dev/null || { echo "code-server is not on PATH - bake the axiom-visual-runner image (bake-image.ps1)"; exit 1; }
+  gcloud storage cp -q "$RUN/extension.vsix" "$W/extension.vsix" || { echo "extension.vsix missing from the run prefix"; exit 1; }
+  echo "capturing VS Code extension $VSIX_NAME"
+  node capture-vsix.mjs --vsix "$W/extension.vsix" --out "$W/out"
+  # A missing extension surface is a finding, not a fatal error: keep the site exit code.
+  [ -f /tmp/cap-exit ] && [ "$(cat /tmp/cap-exit)" = "0" ] || echo "1" > /tmp/cap-exit
+  phase vsix
+fi
 exit 0

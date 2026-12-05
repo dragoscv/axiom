@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { apply, readHistory, rollback, verifyChain } from "@codai/axiom-apply";
@@ -11,7 +12,15 @@ import {
   runChecks,
   signManifestKeyless,
 } from "@codai/axiom-checks";
-import { compilePlan, diffManifests, isYamlPath, verifyBundle } from "@codai/axiom-plan";
+import {
+  compilePlan,
+  diffManifests,
+  findJsonTooDeep,
+  isYamlPath,
+  MAX_PLAN_JSON_DEPTH,
+  stripPlanEditorKeys,
+  verifyBundle,
+} from "@codai/axiom-plan";
 import {
   AxiomError,
   isAxiomError,
@@ -33,6 +42,7 @@ import {
   topLevelCandidates,
   wantsHelp,
 } from "./cli-commands.js";
+import { verifyDecisions } from "./decisions.js";
 import { emitterCatalogue, loadEmitters, withEmitterHint } from "./emitters.js";
 import type { GcOptions } from "./gc.js";
 import { isSchemaKind, jsonSchemaFor, SCHEMA_KINDS } from "./jsonschema.js";
@@ -213,7 +223,9 @@ async function readPlan(file: string): Promise<unknown> {
     const { parsePlanYaml } = await import("./yaml-lazy.js");
     return parsePlanYaml(text);
   }
-  if (path.extname(file).toLowerCase() !== ".axm") return readJson(file);
+  // The JSON branch drops the `$schema` editor hint too, so plan.json, plan.yaml and plan.axm
+  // with the same content compile to one digest (the YAML reader has always done this).
+  if (path.extname(file).toLowerCase() !== ".axm") return stripPlanEditorKeys(await readJson(file));
   const text = await readInput(file);
   const { parseAxm } = await import("./axm-lazy.js");
   const r = parseAxm(text);
@@ -222,6 +234,16 @@ async function readPlan(file: string): Promise<unknown> {
 }
 
 function parseBundleFile(raw: unknown) {
+  // `checks[].params` inside a bundle is free-form JSON; cap the nesting before the schema
+  // recurses into it (a deep value would surface as a RangeError, not ERR_INVALID_MANIFEST).
+  const tooDeep = findJsonTooDeep(raw);
+  if (tooDeep !== undefined) {
+    throw new AxiomError(
+      "ERR_INVALID_MANIFEST",
+      `bundle nests ${tooDeep.depth} levels deep, over the ${MAX_PLAN_JSON_DEPTH} limit`,
+      { details: { at: tooDeep.at, depth: tooDeep.depth, max: MAX_PLAN_JSON_DEPTH } },
+    );
+  }
   const parsed = ManifestBundleSchema.safeParse(raw);
   if (!parsed.success) {
     throw new AxiomError("ERR_INVALID_MANIFEST", "bundle does not match ManifestBundleSchema", {
@@ -384,7 +406,16 @@ export async function cmdCompile(argv: string[]): Promise<number> {
   const emitters = await withEmitterHint(
     loadEmitters(values.emitter ?? [], rootReal ?? process.cwd()),
   );
-  const compileOpts: Parameters<typeof compilePlan>[1] = { store, emitters, net };
+  const compileOpts: Parameters<typeof compilePlan>[1] = {
+    store,
+    emitters,
+    net,
+    // Provenance (A1-16/EN-17): the manifest is hashed, so it must name the real release, not
+    // the format generation. `axiom --version` and `toolchain.axiom` are the same string.
+    // `MIGRATE_VERSION` is the value `main()` was handed, so this stays in step with the entry
+    // and keeps `cli-main.js` free of a static `./version.js` chunk.
+    toolchainVersion: MIGRATE_VERSION,
+  };
   if (rootReal !== undefined) compileOpts.root = rootReal;
   const { bundle } = await withEmitterHint(compilePlan(await readPlan(file), compileOpts));
   if (rootReal !== undefined) await saveManifest(rootReal, bundle);
@@ -408,7 +439,13 @@ export async function cmdVerify(argv: string[]): Promise<number> {
     pre: { type: "boolean" },
     attest: { type: "string" },
     journal: { type: "boolean" },
+    decisions: { type: "boolean" },
   });
+  if (values.decisions === true) {
+    if (positionals.length > 0 || values.tree !== undefined || values.attest !== undefined)
+      throw new UsageError("verify --decisions takes only --root <dir>");
+    return cmdVerifyDecisions(await realRootArg(values.root));
+  }
   if (values.journal === true) {
     if (positionals.length > 0 || values.tree !== undefined || values.attest !== undefined)
       throw new UsageError("verify --journal takes only --root <dir>");
@@ -438,6 +475,22 @@ export async function cmdVerify(argv: string[]): Promise<number> {
 /** `axiom verify --journal --root <dir>` (S-706): the journal hash chain. */
 async function cmdVerifyJournal(rootReal: string): Promise<number> {
   const r = await verifyChain(rootReal);
+  if (r.ok) {
+    out(r);
+    return EXIT_OK;
+  }
+  out({ ...r, code: "ERR_JOURNAL_CHAIN" });
+  return EXIT_FAIL;
+}
+
+/**
+ * `axiom verify --decisions --root <dir>` (S-1414 / EN-5): the DECISION journal's hash chain.
+ * Exit 1 when a line was edited, removed or reordered. `gaps` counts the documented sentinels
+ * (`unknown` for an append that could not take the lock, `pruned` after retention rewrote the
+ * file, and a 3.x line with no link) — a gap is reported, not treated as tampering.
+ */
+async function cmdVerifyDecisions(rootReal: string): Promise<number> {
+  const r = await verifyDecisions(rootReal);
   if (r.ok) {
     out(r);
     return EXIT_OK;
@@ -689,6 +742,34 @@ export async function cmdReport(argv: string[]): Promise<number> {
   return (await import("./v3-lazy.js")).reportMain(argv, cliIo);
 }
 
+export async function cmdJournalSessions(argv: string[]): Promise<number> {
+  return (await import("./undo.js")).journalSessionsMain(argv, cliIo);
+}
+
+export async function cmdLicenses(argv: string[]): Promise<number> {
+  return (await import("./licenses.js")).licensesMain(argv, cliIo);
+}
+
+export async function cmdDemoIncidents(argv: string[]): Promise<number> {
+  return (await import("./demo.js")).demoMain(argv, cliIo);
+}
+
+export async function cmdTry(argv: string[]): Promise<number> {
+  return (await import("./try.js")).tryMain(argv, cliIo);
+}
+
+export async function cmdSetupOff(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("off", argv, cliIo);
+}
+
+export async function cmdSetupOn(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("on", argv, cliIo);
+}
+
+export async function cmdSetupRemove(argv: string[]): Promise<number> {
+  return (await import("./setup-toggle.js")).setupToggleMain("remove", argv, cliIo);
+}
+
 export async function cmdPin(argv: string[]): Promise<number> {
   return (await import("./v3-lazy.js")).pinMain(argv, cliIo);
 }
@@ -855,14 +936,29 @@ export async function cmdInit(argv: string[]): Promise<number> {
     upgrade: { type: "boolean" },
     managed: { type: "boolean" },
     out: { type: "string" },
+    preset: { type: "string" },
+    user: { type: "boolean" },
     "dry-run": { type: "boolean" },
     json: { type: "boolean" },
   });
-  const { runInit, isHarnessArg, HARNESSES } = await import("./ops-lazy.js");
+  const { runInit, isHarnessArg, HARNESSES, isPreset } = await import("./ops-lazy.js");
   const harness = values.harness ?? "auto";
   if (!isHarnessArg(harness)) throw new UsageError(`--harness must be auto|${HARNESSES.join("|")}`);
-  const rootReal = await localRoot(values.root);
-  const initOpts: Parameters<typeof runInit>[0] = { root: rootReal, harness };
+  if (values.user === true && values.root !== undefined) {
+    throw new UsageError("--user wires the home directory: it cannot be combined with --root");
+  }
+  const rootReal = values.user === true ? homedir() : await localRoot(values.root);
+  const initOpts: Parameters<typeof runInit>[0] = {
+    root: rootReal,
+    harness,
+    ...(values.user === true ? { user: true } : {}),
+  };
+  if (values.preset !== undefined) {
+    if (!isPreset(values.preset)) {
+      throw new UsageError("--preset must be starter|strict|shared-clone");
+    }
+    initOpts.preset = values.preset;
+  }
   if (values["profile-name"] !== undefined) initOpts.profileName = values["profile-name"];
   if (values.force === true) initOpts.force = true;
   if (values.daemon === true) initOpts.daemon = true;
@@ -900,7 +996,11 @@ export async function cmdDoctor(argv: string[]): Promise<number> {
       cliIo,
     );
   }
-  const { values } = opts(argv, { root: { type: "string" }, json: { type: "boolean" } });
+  const { values } = opts(argv, {
+    root: { type: "string" },
+    json: { type: "boolean" },
+    fix: { type: "boolean" },
+  });
   const { runDoctor } = await import("./ops-lazy.js");
   const root = path.resolve(values.root ?? ".");
   const doctorOpts: Parameters<typeof runDoctor>[0] = { root, version: MIGRATE_VERSION };
@@ -910,6 +1010,13 @@ export async function cmdDoctor(argv: string[]): Promise<number> {
       path.resolve(CLI_ENTRY) === path.resolve(process.execPath)
         ? [process.execPath]
         : [process.execPath, CLI_ENTRY];
+  if (values.fix === true) {
+    doctorOpts.fix = true;
+    // The exact command is printed BEFORE it runs; under --json it goes to stderr so stdout stays
+    // the single JSON document the caller parses.
+    doctorOpts.fixLog =
+      values.json === true ? (line) => console.error(line) : (line) => console.log(line);
+  }
   const r = await runDoctor(doctorOpts);
   if (values.json) out(r);
   else {
@@ -1167,7 +1274,7 @@ export async function cmdImportGuard(argv: string[]): Promise<number> {
 
 export async function cmdMigrate(argv: string[]): Promise<number> {
   if (argv[0] === "--profile" || (argv.includes("--profile") && argv[0] !== "v1")) {
-    const { values } = opts(argv, {
+    const { values, positionals } = opts(argv, {
       profile: { type: "boolean" },
       root: { type: "string" },
       "dry-run": { type: "boolean" },
@@ -1175,9 +1282,12 @@ export async function cmdMigrate(argv: string[]): Promise<number> {
     });
     const root = await localRoot(values.root);
     const { migrateProfile } = await import("./v3-lazy.js");
+    // DX-2: the table documents `--profile [<name>]`; the value names the legacy profile to fold
+    // in. It used to be parsed and dropped, so `--profile mig` silently migrated the default one.
+    const wantedProfile = values.name ?? positionals[0];
     const r = await migrateProfile(root, {
       dryRun: values["dry-run"] === true,
-      ...(values.name === undefined ? {} : { profileName: values.name }),
+      ...(wantedProfile === undefined ? {} : { profileName: wantedProfile }),
     });
     if (values["dry-run"] === true) console.log(r.json);
     else for (const n of r.notes) console.log(n);
@@ -1304,7 +1414,11 @@ function usageFail(
       JSON.stringify({
         code: "ERR_USAGE",
         message,
-        details: { ...(usage === undefined ? {} : { usage }), help },
+        details: {
+          ...(usage === undefined ? {} : { usage }),
+          help,
+          hint: `Run '${help}' for usage, options and examples.`,
+        },
       }),
     );
   } else {

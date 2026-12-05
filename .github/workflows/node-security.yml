@@ -1,0 +1,32 @@
+name: Node security
+
+# release.yml pins Node exactly (`AXIOM_NODE_VERSION`, `AXIOM_NODE_SEA_VERSION`) so an image or a
+# standalone SEA build is reproducible. An exact pin is the right default and also the risk: it
+# silently ages out of its security line. This scheduled job re-checks the pins against the
+# registry and fails when a newer patch exists on the same line — the manual "bump the pin" step
+# (S-1429) becomes a red job instead of a forgotten note.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node-security:
+    name: node-security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: The pinned Node lines are the newest patch
+        run: node scripts/check-release-complete.mjs --node-security --strict

@@ -1,7 +1,7 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { newJournal, writeJournal } from "@codai/axiom-apply";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -15,6 +15,7 @@ import {
   stripJsonc,
 } from "./doctor.js";
 import {
+  axiomMcpSpec,
   CLAUDE_HOOK_ENTRY,
   CLAUDE_POST_HOOK_ENTRY,
   codexHookEntry,
@@ -25,12 +26,45 @@ import { tmpRepo } from "./test-helpers.js";
 
 let repo: Awaited<ReturnType<typeof tmpRepo>>;
 let home: Awaited<ReturnType<typeof tmpRepo>>;
+/**
+ * A PATH shim directory placed FIRST, holding exactly what a global install creates on THIS
+ * platform: `axiom` (the POSIX name) plus, on Windows only, the `axiom.cmd`/`axiom.ps1` cmd-shims
+ * npm adds there (`bin-links` runs cmd-shim on the Windows branch only). `copilotHook()` spells one
+ * call three ways — `command`, `bash`, `powershell` — and the 4.0 `hook.bin` check (S-1413)
+ * resolves the program of every declared gate command THIS platform's harness would run (S-1427),
+ * so a POSIX fixture needs `axiom` alone and a Windows one needs the shim the `powershell` line
+ * names.
+ *
+ * A resolvable bin is part of the FIXTURE on purpose. `setup init` wires the bare `axiom` /
+ * `axiom.cmd`, and `hook.bin` deliberately FAILS when a wired gate command cannot be resolved
+ * (the S-1413 reality check: `init --daemon` once wired a bare `axiom-hook` npm never puts on
+ * PATH while every other check stayed green). Relying on the ambient global install instead would
+ * make this suite pass on a developer machine and fail on a bare CI runner — the machine
+ * dependence this fixture removes; it asserts the same fact on Windows, Linux and a bare runner.
+ * It is a shim, not a weaker assertion: every other assertion here is unchanged, and `hook.bin`
+ * still fails for a program that genuinely does not resolve (see "a wired gate command whose
+ * program does not resolve fails (A3-3)").
+ */
+let shim: Awaited<ReturnType<typeof tmpRepo>>;
+const ORIGINAL_PATH = { PATH: process.env.PATH, Path: process.env.Path };
 beforeEach(async () => {
   repo = await tmpRepo("axiom-doctor-");
   home = await tmpRepo("axiom-doctor-home-");
+  shim = await tmpRepo("axiom-doctor-bin-");
+  await writeFile(join(shim.root, "axiom"), "#!/bin/sh\nexit 0\n");
+  if (process.platform === "win32") {
+    await writeFile(join(shim.root, "axiom.cmd"), "@exit 0\r\n");
+    await writeFile(join(shim.root, "axiom.ps1"), "exit 0\r\n");
+  }
+  process.env.PATH = `${shim.root}${delimiter}${process.env.PATH ?? ""}`;
+  process.env.Path = process.env.PATH;
 });
 afterEach(async () => {
-  await Promise.all([repo.cleanup(), home.cleanup()]);
+  if (ORIGINAL_PATH.PATH === undefined) delete process.env.PATH;
+  else process.env.PATH = ORIGINAL_PATH.PATH;
+  if (ORIGINAL_PATH.Path === undefined) delete process.env.Path;
+  else process.env.Path = ORIGINAL_PATH.Path;
+  await Promise.all([repo.cleanup(), home.cleanup(), shim.cleanup()]);
 });
 
 const fastProbe: NonNullable<DoctorOptions["probe"]> = async () => ({ ms: 50, exit: 0 });
@@ -162,7 +196,7 @@ describe("axiom doctor (S-702)", () => {
         "    // local db, see infra/docker-compose.yml",
         '    "pg": { "command": "npx", "args": ["postgresql://u:p@h:1/db"] },',
         "    /* the gate */",
-        '    "axiom": { "command": "npx", "args": ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "/w"] },',
+        `    "axiom": { "command": "npx", "args": ["-y", "${axiomMcpSpec()}", "mcp", "--root", "/w"] },`,
         "  },",
         "}",
       ].join("\n"),
@@ -485,6 +519,65 @@ describe("axiom doctor — VS Code hook log", () => {
     const r = await runDoctor(base({ hookLogs: undefined, platform: "win32" }));
     expect(byId(r, "hook.log.vscode")?.status).toBe("ok");
     expect(byId(r, "hook.log.vscode")?.message).toContain("p95 80 ms");
+  });
+
+  it("a wired gate command whose program does not resolve fails (A3-3)", async () => {
+    await runInit({ root: repo.root, profileName: "demo" });
+    // The shape `setup init --daemon` used to write: a bare binary npm never puts on PATH.
+    await writeFile(
+      join(repo.root, ".github", "hooks", "axiom-gate.json"),
+      JSON.stringify({
+        hooks: {
+          preToolUse: [{ type: "command", command: "definitely-not-installed-axiom gate --stdin" }],
+        },
+      }),
+    );
+    const c = byId(await runDoctor(base()), "hook.bin");
+    expect(c?.status).toBe("fail");
+    expect(c?.message).toContain("definitely-not-installed-axiom");
+  });
+
+  it("hook.bin judges only the commands this platform's harness runs (S-1427)", async () => {
+    await runInit({ root: repo.root, profileName: "demo" });
+    // A POSIX `npm i -g` links a single `axiom`; only Windows gets the `axiom.cmd` cmd-shim that
+    // the wiring's `powershell` line names. Judging that line on Linux/macOS failed a correct
+    // install while the command the harness actually runs resolved fine.
+    await rm(join(shim.root, "axiom.cmd"), { force: true });
+    // Hermetic PATH: THIS machine's own global bin (an `npm link`ed checkout installs an
+    // `axiom.cmd`) must not satisfy the Windows-only name. The shim plus node's own directory is
+    // everything the check may see, which is also what a CI runner looks like.
+    const ambient = { PATH: process.env.PATH, Path: process.env.Path };
+    const hermetic = `${shim.root}${delimiter}${dirname(process.execPath)}`;
+    process.env.PATH = hermetic;
+    process.env.Path = hermetic;
+    try {
+      for (const platform of ["linux", "darwin"] as const) {
+        const c = byId(await runDoctor(base({ platform })), "hook.bin");
+        expect(c?.status, `${platform}: ${c?.message}`).toBe("ok");
+      }
+      const windows = byId(await runDoctor(base({ platform: "win32" })), "hook.bin");
+      expect(windows?.status).toBe("fail");
+      expect(windows?.message).toContain("axiom.cmd");
+    } finally {
+      if (ambient.PATH === undefined) delete process.env.PATH;
+      else process.env.PATH = ambient.PATH;
+      if (ambient.Path === undefined) delete process.env.Path;
+      else process.env.Path = ambient.Path;
+    }
+  });
+
+  it("a wired gate command with an empty entry list is not wiring (OPS-7)", async () => {
+    await runInit({ root: repo.root, profileName: "demo" });
+    await writeFile(
+      join(repo.root, ".github", "hooks", "axiom-gate.json"),
+      JSON.stringify({
+        hooks: { preToolUse: [] },
+        _note: "the axiom gate runs from the user-level hook-pre.ps1",
+      }),
+    );
+    const c = byId(await runDoctor(base()), "hook.bin");
+    // Nothing is wired, so there is no bin to resolve and no check to report.
+    expect(c).toBeUndefined();
   });
 
   const foreignRun = (id: number, cwd: string) =>

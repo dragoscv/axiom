@@ -38,7 +38,7 @@ clients (Zed, …) need no file: run the agent behind `axiom acp-proxy`
 
 | File | Written for | How |
 |---|---|---|
-| `.vscode/mcp.json` | every harness | merged: adds `servers.axiom` (`npx -y @codai/axiom-mcp@2 mcp --root ${workspaceFolder}`), keeps every other server |
+| `.vscode/mcp.json` | every harness | merged: adds `servers.axiom` (`npx -y @codai/axiom-mcp@<major> mcp --root ${workspaceFolder}`), keeps every other server |
 | `.github/hooks/axiom-gate.json` | copilot, vscode | whole file: `preToolUse` → `command` `axiom gate --stdin --format auto`, `bash`/`powershell` the same call with an exit mapping (0/2 pass through, a crash or missing node → 2), `timeoutSec: 15` ([hooks.md](hooks.md#wiring)) |
 | `.claude/settings.json` | claude | merged: appends one `hooks.PreToolUse` entry (`matcher: "Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell"`, `axiom gate --stdin --format claude`, `timeout: 15`, `onFailure: "block"`) and the `PostToolUse` check, keeps the rest |
 | `.codex/hooks.json` + `.codex/config.toml` | codex | merged `PreToolUse` + `PostToolUse` (`--format codex`); `[mcp_servers.axiom]` appended when absent ([harnesses.md § Codex](../integration/harnesses.md#codex)) |
@@ -75,6 +75,7 @@ never fail it.
 | `root` | fail: not a directory |
 | `bin` | warn: no global `axiom` on `PATH`, or its version differs from this CLI |
 | `hook.copilot` · `hook.claude` · `hook` | fail: hook file is not valid JSON · warn: no `axiom gate --stdin` entry (an `npx` entry does not count), or no hook config at all |
+| `hook.bin` | fail: a gate command the wiring **declares FOR THIS PLATFORM** does not resolve on `PATH` (the global bin the first line installs is missing), so every tool call would fail or be allowed unchecked; unlike `bin`, this is a **fail**, not a warning. The `powershell` line names the Windows-only `axiom.cmd` cmd-shim, so it is judged on Windows and skipped on Linux/macOS — where `npm i -g` links a single `axiom` |
 | `mcp.vscode` | warn: `.vscode/mcp.json` unreadable or without `servers.axiom` |
 | `lock` | warn: a stale `.axiom/lock` (the next apply reclaims it) |
 | `journal` | fail: interrupted or corrupt journals (hint: `axiom rollback <digest>`) |
@@ -94,7 +95,7 @@ use their own file and shape — see [harnesses.md](../integration/harnesses.md)
     "axiom": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "${workspaceFolder}"]
+      "args": ["-y", "@codai/axiom-mcp@<major>", "mcp", "--root", "${workspaceFolder}"]
     }
   }
 }

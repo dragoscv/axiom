@@ -6,14 +6,20 @@
  *   node scripts/visual-cloud/run.mjs                              live site https://dragoscv.github.io/axiom/
  *   node scripts/visual-cloud/run.mjs --base <url>                 any deployed origin
  *   node scripts/visual-cloud/run.mjs --site-dist apps/site/dist   upload a local Astro build, serve it on the VM
+ *   node scripts/visual-cloud/run.mjs --vsix <file.vsix>           also capture the VS Code extension in code-server
+ *   node scripts/visual-cloud/run.mjs --dry-run                    validate args and print the plan, no GCP calls
  *
- * Options: --out <dir> (default <main clone>/.copilot-tmp/rc3/visual/<ts>),
- * --machine <type> (default e2-standard-4), --zone (default europe-central2-a),
- * --keep (do not delete the VM; debugging only), --vsix <file> (not supported, see README).
+ * Options: --out <dir> (REQUIRED for a stable location; default
+ * <cwd>/.copilot-tmp/visual/<ts>), --machine <type> (default e2-standard-4),
+ * --zone (default europe-central2-a), --keep (do not delete the VM; debugging
+ * only), --vsix <file> (capture the packaged extension), --dry-run, --help.
  *
- * Infra is brivio's (project brivio-488003): image family brivio-e2e-runner,
- * bucket brivio-e2e-runs-brivio-488003 under the prefix axiom/, service
- * account brivio-e2e-runner. Lifecycle: upload inputs → create spot VM with
+ * Infra lives in project brivio-488003: the DEDICATED image family
+ * `axiom-visual-runner` (baked by scripts/visual-cloud/bake-image.ps1 — it
+ * carries Node, pnpm, Playwright chromium and code-server; override with
+ * AXIOM_VISUAL_IMAGE_FAMILY), bucket brivio-e2e-runs-brivio-488003 under the
+ * prefix axiom/, service account brivio-e2e-runner. Lifecycle: upload inputs →
+ * create spot VM with
  * vm-run.sh as startup script → tail the log from the bucket → download
  * results.tgz → ALWAYS delete the VM in `finally` and prove it with
  * `gcloud compute instances list --filter=name=<vm>`.
@@ -26,7 +32,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,7 +40,9 @@ const ROOT = resolve(HERE, "../..");
 const PROJECT = process.env.AXIOM_VISUAL_PROJECT ?? "brivio-488003";
 const BUCKET = `brivio-e2e-runs-${PROJECT}`;
 const SA = `brivio-e2e-runner@${PROJECT}.iam.gserviceaccount.com`;
-const IMAGE_FAMILY = "brivio-e2e-runner";
+// The DEDICATED axiom image (S-1424). Bake it with bake-image.ps1 before the
+// first run; the code-server it carries is what makes `--vsix` work.
+const IMAGE_FAMILY = process.env.AXIOM_VISUAL_IMAGE_FAMILY ?? "axiom-visual-runner";
 // Pinned with `npm view <pkg> version` on 2026-10-19; installed ON THE VM only.
 const PW_VERSION = "1.64.1";
 const AXE_VERSION = "4.14.0";
@@ -44,7 +52,7 @@ const DEFAULT_BASE = "https://dragoscv.github.io/axiom/";
 
 // ---------------------------------------------------------------- args --
 const VALUED = new Set(["base", "site-dist", "out", "machine", "zone", "vsix"]);
-const BOOL = new Set(["keep", "help"]);
+const BOOL = new Set(["keep", "help", "dry-run"]);
 const opt = new Map();
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
@@ -56,15 +64,44 @@ for (let i = 0; i < argv.length; i++) {
     process.exit(2);
   }
 }
+const USAGE = `visual-cloud - docs-site + VS Code extension capture on an ephemeral GCE spot VM
+
+Usage:
+  node scripts/visual-cloud/run.mjs [options]
+
+Options:
+  --base <url>        deployed origin to capture (default ${DEFAULT_BASE})
+  --site-dist <dir>   upload a local Astro build and serve it on the VM under /axiom/
+  --out <dir>         where results land: screens/*.png, report.json, summary.md,
+                      vm.log (default <cwd>/.copilot-tmp/visual/<ts>)
+  --vsix <file>       capture the packaged VS Code extension: the .vsix is installed
+                      into code-server on the VM (needs the axiom-visual-runner image),
+                      results land in <out>/screens-vsix/, report-vsix.json, summary-vsix.md
+  --machine <type>    VM machine type (default e2-standard-4)
+  --zone <zone>       GCP zone (default europe-central2-a)
+  --keep              do not delete the VM (debugging only)
+  --dry-run           validate the arguments and print the plan; make NO GCP calls
+  --help              print this help
+
+Image: the runner boots image family ${IMAGE_FAMILY} (bake it with
+scripts/visual-cloud/bake-image.ps1). Set AXIOM_VISUAL_IMAGE_FAMILY to override.
+`;
 if (opt.get("help")) {
-  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0]);
+  console.log(USAGE);
   process.exit(0);
 }
-if (opt.has("vsix")) {
-  console.error(
-    "visual-cloud: --vsix is not supported: VS Code extension screenshots need a code-server image, and brivio-e2e-runner has none (see README).",
-  );
-  process.exit(2);
+const vsix = opt.has("vsix") ? resolve(opt.get("vsix")) : "";
+if (vsix) {
+  if (!existsSync(vsix)) {
+    console.error(
+      `visual-cloud: --vsix ${vsix} does not exist (pack it first: pnpm --filter axiom-axm run package)`,
+    );
+    process.exit(2);
+  }
+  if (!vsix.toLowerCase().endsWith(".vsix")) {
+    console.error(`visual-cloud: --vsix expects a .vsix file (got ${vsix})`);
+    process.exit(2);
+  }
 }
 const siteDist = opt.has("site-dist") ? resolve(opt.get("site-dist")) : "";
 if (siteDist && !existsSync(join(siteDist, "index.html"))) {
@@ -88,8 +125,27 @@ const vm = `axiom-visual-${runId}`;
 const RUN = `gs://${BUCKET}/axiom/runs/${runId}`;
 const OUT = opt.get("out")
   ? resolve(opt.get("out"))
-  : join(mainClone(), ".copilot-tmp", "rc3", "visual", ts);
+  : join(process.cwd(), ".copilot-tmp", "visual", ts);
 const TMP = join(ROOT, ".copilot-tmp", "visual-cloud", runId);
+
+// --dry-run: validate everything, print the plan, touch nothing (no gcloud).
+// This is the clean-checkout verification path: it proves the parser accepts
+// --out and --vsix without needing GCP access.
+if (opt.get("dry-run")) {
+  console.log(`visual-cloud dry-run - no GCP calls made`);
+  console.log(`  image family : ${IMAGE_FAMILY} (project ${PROJECT})`);
+  console.log(`  machine/zone : ${machine} spot ${zone}`);
+  console.log(`  base         : ${base}${siteDist ? ` (local dist ${siteDist})` : ""}`);
+  console.log(`  vsix         : ${vsix || "(site capture only)"}`);
+  console.log(`  out          : ${OUT}`);
+  console.log(`  run id       : ${runId}`);
+  console.log(`  bucket prefix: ${RUN}`);
+  console.log(
+    `  steps        : upload config+capture.mjs${siteDist ? " + site.tgz" : ""}${vsix ? " + extension.vsix" : ""}` +
+      ` -> create VM -> tail log -> download results.tgz -> delete VM (verified)`,
+  );
+  process.exit(0);
+}
 
 // ---------------------------------------------------------------- helpers --
 function sh(cmd, args, o = {}) {
@@ -101,24 +157,12 @@ function sh(cmd, args, o = {}) {
     maxBuffer: 1 << 26,
   });
   if (r.status !== 0 && !o.allowFail)
-    throw new Error(`${cmd} ${args.join(" ")} → ${r.status}\n${(r.stderr ?? "").trim()}`);
+    throw new Error(`${cmd} ${args.join(" ")} -> ${r.status}\n${(r.stderr ?? "").trim()}`);
   return { out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim(), status: r.status };
 }
 const gcloud = (args, o) => sh("gcloud", [...args, `--project=${PROJECT}`], o);
 const gsExists = (p) => gcloud(["storage", "ls", p], { allowFail: true }).status === 0;
 const gsCat = (p) => gcloud(["storage", "cat", p], { allowFail: true }).out;
-function mainClone() {
-  try {
-    const common = execFileSync(
-      "git",
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { cwd: ROOT, encoding: "utf8" },
-    ).trim();
-    return dirname(common);
-  } catch {
-    return ROOT;
-  }
-}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 
@@ -128,14 +172,16 @@ let created = false;
 try {
   mkdirSync(TMP, { recursive: true });
   console.log(
-    `▶ visual-cloud ${runId}  base=${base}${siteDist ? ` (local dist ${siteDist})` : ""}  vm=${vm} ${machine} spot ${zone}`,
+    `> visual-cloud ${runId}  base=${base}${siteDist ? ` (local dist ${siteDist})` : ""}${vsix ? `  vsix=${basename(vsix)}` : ""}  vm=${vm} ${machine} spot ${zone}`,
   );
   writeFileSync(
     join(TMP, "config.env"),
-    `BASE_URL=${base}\nPW_VERSION=${PW_VERSION}\nAXE_VERSION=${AXE_VERSION}\nSERVE_VERSION=${SERVE_VERSION}\n`,
+    `BASE_URL=${base}\nPW_VERSION=${PW_VERSION}\nAXE_VERSION=${AXE_VERSION}\nSERVE_VERSION=${SERVE_VERSION}\nVSIX_NAME=${vsix ? basename(vsix) : ""}\n`,
   );
   gcloud(["storage", "cp", "-q", join(TMP, "config.env"), `${RUN}/config.env`]);
   gcloud(["storage", "cp", "-q", join(HERE, "capture.mjs"), `${RUN}/capture.mjs`]);
+  gcloud(["storage", "cp", "-q", join(HERE, "capture-vsix.mjs"), `${RUN}/capture-vsix.mjs`]);
+  if (vsix) gcloud(["storage", "cp", "-q", vsix, `${RUN}/extension.vsix`]);
   if (siteDist) {
     const tgz = join(TMP, "site.tgz");
     execFileSync("tar", ["-czf", tgz, "-C", siteDist, "."]);
@@ -174,7 +220,7 @@ try {
     await sleep(10_000);
     const log = gsCat(`${RUN}/log`);
     if (log.length > shown) {
-      process.stdout.write(log.slice(shown).replace(/^/gm, "  │ "));
+      process.stdout.write(log.slice(shown).replace(/^/gm, "  | "));
       if (!log.endsWith("\n")) process.stdout.write("\n");
       shown = log.length;
     }
@@ -210,7 +256,7 @@ try {
   }
   const usd = ((meta.seconds ?? 0) / 3600) * (SPOT_USD_PER_HOUR[machine] ?? 0.05);
   console.log(
-    `${exitCode === 0 ? "✓" : "✗"} exit=${exitCode}  ${meta.seconds ?? "?"} s on ${machine}  ~$${usd.toFixed(3)} VM (+ disk, cents)`,
+    `${exitCode === 0 ? "OK" : "FAIL"} exit=${exitCode}  ${meta.seconds ?? "?"} s on ${machine}  ~$${usd.toFixed(3)} VM (+ disk, cents)`,
   );
   const reportFile = join(OUT, "report.json");
   if (existsSync(reportFile)) {
@@ -219,7 +265,7 @@ try {
       `  screenshots=${r.summary.screenshots}  capture errors=${r.summary.errors}  axe runs=${r.summary.axeRuns}`,
     );
     console.log(
-      `  axe violations by impact (rule×page): ${JSON.stringify(r.summary.violationsByImpact)}`,
+      `  axe violations by impact (rule x page): ${JSON.stringify(r.summary.violationsByImpact)}`,
     );
     for (const rule of r.summary.topRules)
       console.log(
@@ -229,7 +275,7 @@ try {
   }
   console.log(`  results: ${OUT}`);
 } catch (e) {
-  console.error(`✗ visual-cloud: ${e?.message ?? e}`);
+  console.error(`FAIL visual-cloud: ${e?.message ?? e}`);
   exitCode = exitCode || 1;
 } finally {
   if (created && !opt.get("keep")) {
@@ -250,7 +296,7 @@ try {
       /* unreadable */
     }
     console.log(
-      `  VM deletion check: gcloud compute instances list --filter=name=${vm} → ${n} instance(s)${n === 0 ? " (deleted)" : opt.get("keep") ? " (--keep)" : " - STILL PRESENT, delete it by hand"}`,
+      `  VM deletion check: gcloud compute instances list --filter=name=${vm} -> ${n} instance(s)${n === 0 ? " (deleted)" : opt.get("keep") ? " (--keep)" : " - STILL PRESENT, delete it by hand"}`,
     );
     if (n !== 0 && !opt.get("keep")) exitCode = exitCode || 1;
   }

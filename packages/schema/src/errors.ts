@@ -48,6 +48,8 @@ export const ERROR_CODES = [
   "ERR_PREDICATE_UNKNOWN",
   "ERR_PREDICATE_PARAMS",
   "ERR_PROVIDER_FAILED",
+  /** A plan or a caller tried to replace or weaken a check of the repository policy (4.0, D-50). */
+  "ERR_POLICY_FLOOR",
   "ERR_GUARD_TIMEOUT",
   "ERR_GUARD_OUTPUT",
   /** A fact provider / predicate is disabled by the profile or a CLI gate (`--allow-guards`). */
@@ -96,6 +98,8 @@ export const ERROR_CODES = [
   "ERR_DAEMON_AUTH",
   /** Command-line usage error: unknown verb/option, missing argument (S-1311). */
   "ERR_USAGE",
+  /** Tool or resource arguments fail the declared input schema (MCP input validation) (S-1421). */
+  "ERR_INVALID_INPUT",
   "ERR_UNSUPPORTED_OP",
   "ERR_INTERNAL",
 ] as const;
@@ -111,6 +115,8 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 export interface AxiomErrorOptions {
   path?: string;
   details?: Record<string, unknown>;
+  /** One actionable sentence a caller can print as `fix: <hint>` (S-1417). */
+  hint?: string;
   cause?: unknown;
 }
 
@@ -118,6 +124,7 @@ export class AxiomError extends Error {
   readonly code: ErrorCode;
   readonly path: string | undefined;
   readonly details: Record<string, unknown> | undefined;
+  readonly hint: string | undefined;
 
   constructor(code: ErrorCode, message?: string, options: AxiomErrorOptions = {}) {
     super(message ?? code, options.cause === undefined ? undefined : { cause: options.cause });
@@ -125,9 +132,18 @@ export class AxiomError extends Error {
     this.code = code;
     this.path = options.path;
     this.details = options.details;
+    this.hint = options.hint;
   }
 
-  toJSON(): { code: ErrorCode; message: string; path?: string; details?: Record<string, unknown> } {
+  toJSON(): {
+    code: ErrorCode;
+    message: string;
+    path?: string;
+    details?: Record<string, unknown>;
+  } {
+    // The hint rides inside `details` (the house convention, see emitters.ts) so the envelope
+    // keeps its shape {code, message, path?, details?} and a consumer reads `details.hint`.
+    const details = this.hint === undefined ? this.details : { ...this.details, hint: this.hint };
     const out: {
       code: ErrorCode;
       message: string;
@@ -135,7 +151,7 @@ export class AxiomError extends Error {
       details?: Record<string, unknown>;
     } = { code: this.code, message: this.message };
     if (this.path !== undefined) out.path = this.path;
-    if (this.details !== undefined) out.details = this.details;
+    if (details !== undefined) out.details = details;
     return out;
   }
 }

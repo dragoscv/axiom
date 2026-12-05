@@ -2,7 +2,15 @@ import { access, constants, lstat, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { appliedPath, apply, rollback } from "@codai/axiom-apply";
 import { type GuardOptions, loadProfile, runChecks } from "@codai/axiom-checks";
-import { compilePlan, diffManifests, type EmitterRegistry, verifyBundle } from "@codai/axiom-plan";
+import {
+  compilePlan,
+  diffManifests,
+  type EmitterRegistry,
+  findJsonTooDeep,
+  MAX_PLAN_JSON_DEPTH,
+  stripPlanEditorKeys,
+  verifyBundle,
+} from "@codai/axiom-plan";
 import {
   API_VERSION,
   ApplyResultSchema,
@@ -14,6 +22,7 @@ import {
   type DigestRef,
   DigestRefSchema,
   ErrorCodeSchema,
+  isAxiomError,
   JournalPhaseSchema,
   type ManifestBundle,
   ManifestBundleSchema,
@@ -43,6 +52,7 @@ import {
   type TaskStore,
 } from "./tasks.js";
 import { CORE_TOOL_NAMES, type Toolset } from "./toolset.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 export {
   CORE_TOOL_NAMES,
@@ -168,6 +178,16 @@ export function guardPayloadSize(label: string, value: unknown): void {
 
 function parseBundle(raw: unknown): ManifestBundle {
   guardPayloadSize("bundle", raw);
+  // A bundle's `checks[].params` is free-form JSON: cap the nesting before the schema walks it,
+  // or a deep `params` overflows zod's recursion with a RangeError (A1-15).
+  const tooDeep = findJsonTooDeep(raw);
+  if (tooDeep !== undefined) {
+    throw new AxiomError(
+      "ERR_INVALID_MANIFEST",
+      `bundle nests ${tooDeep.depth} levels deep, over the ${MAX_PLAN_JSON_DEPTH} limit`,
+      { details: { at: tooDeep.at, depth: tooDeep.depth, max: MAX_PLAN_JSON_DEPTH } },
+    );
+  }
   const parsed = ManifestBundleSchema.safeParse(raw);
   if (!parsed.success) {
     throw new AxiomError("ERR_INVALID_MANIFEST", "bundle does not match ManifestBundleSchema", {
@@ -540,6 +560,7 @@ async function compileWrite(
     store: "inline",
     emitters: NO_EMITTERS,
     root: rootReal,
+    toolchainVersion: PACKAGE_VERSION,
   });
   return bundle;
 }
@@ -603,10 +624,30 @@ export const CONFIRM_DIGEST_CHARS = 12;
 
 export type HumanConfirmReason = "declined" | "cancelled" | "mismatch" | "elicitation-unsupported";
 
+/**
+ * Why the confirmation failed, in the words a user needs (MC-9). The owner's decision (2026-11-17)
+ * was to keep the human step unconditionally and make the DIAGNOSTIC explicit: an autonomous
+ * harness (VS Code Autopilot, a CI agent) cancels elicitation mechanically without asking anyone,
+ * so "cancelled" used to look identical to a user pressing Cancel and the apply simply never
+ * worked. AXIOM cannot tell those two apart, so the message names both possibilities and what to
+ * do about each.
+ */
+const CONFIRM_HINT: Record<HumanConfirmReason, string> = {
+  cancelled:
+    "the client cancelled the confirmation without a decision. In an autonomous mode (Editors: Autopilot on) the harness cancels elicitation mechanically, so nothing was ever shown to a human: re-run the apply in a mode where you can answer, or start a client that supports elicitation. If you did press Cancel, nothing was written",
+  declined: "the human declined; nothing was written",
+  mismatch:
+    "the typed characters did not match the manifest digest (both `confirm: true` and the digest prefix are required); nothing was written",
+  "elicitation-unsupported":
+    "the server runs with --require-human and this client declared no form elicitation, so the human step could not be performed at all; connect an eliciting client or drop --require-human",
+};
+
 function confirmRefused(reason: HumanConfirmReason, manifestDigest: string): never {
-  throw new AxiomError("ERR_CONFIRM_DIGEST_MISMATCH", `human confirmation refused: ${reason}`, {
-    details: { reason, manifestDigest },
-  });
+  throw new AxiomError(
+    "ERR_CONFIRM_DIGEST_MISMATCH",
+    `human confirmation refused: ${reason} - ${CONFIRM_HINT[reason]}`,
+    { details: { reason, manifestDigest } },
+  );
 }
 
 /** The elicitation sent before a write: digest, root, file count, ≤ 20 `op path` lines. */
@@ -704,7 +745,23 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
     annotations: READ,
     async handler(ctx, { plan }) {
       guardPayloadSize("plan", plan);
-      const parsed = PlanSchema.safeParse(plan);
+      // Same JSON-depth cap compile enforces: zod's `z.json()` recurses per level and a
+      // 2000-deep `metadata` value would overflow the stack (RangeError) instead of reporting
+      // an issue (A1-15).
+      const tooDeep = findJsonTooDeep(plan);
+      if (tooDeep !== undefined) {
+        return {
+          ok: false,
+          errors: [
+            {
+              path: tooDeep.at,
+              message: `plan nests ${tooDeep.depth} levels deep, over the ${MAX_PLAN_JSON_DEPTH} limit`,
+              code: "ERR_INVALID_PLAN",
+            },
+          ],
+        };
+      }
+      const parsed = PlanSchema.safeParse(stripPlanEditorKeys(plan));
       if (!parsed.success) {
         return {
           ok: false,
@@ -721,12 +778,15 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
       }
       try {
         const { bundle } = await withEmitterHint(
-          compilePlan(parsed.data, { store: "inline", emitters: ctx.emitters ?? NO_EMITTERS }),
+          compilePlan(parsed.data, {
+            store: "inline",
+            emitters: ctx.emitters ?? NO_EMITTERS,
+            toolchainVersion: PACKAGE_VERSION,
+          }),
         );
         return { ok: true, planDigest: bundle.manifest.planDigest, errors: [] };
       } catch (err) {
-        if (err instanceof AxiomError && err.code === "ERR_BLOB_MISSING")
-          return { ok: true, errors: [] };
+        if (isAxiomError(err) && err.code === "ERR_BLOB_MISSING") return { ok: true, errors: [] };
         throw err;
       }
     },
@@ -810,7 +870,11 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
       root: RootArg,
     },
     outputSchema: CheckReportSchema,
-    annotations: READ,
+    // MC-13: `checkBundle` persists a report under `<root>/.axiom/reports/`, and a
+    // `guard.external` check runs a command. `readOnlyHint: true` was therefore false — the spec
+    // means "does not modify its environment" — and clients are entitled to skip confirmation,
+    // undo accounting and concurrency limits on a read-only tool.
+    annotations: ACT,
     async handler(ctx, { bundle, profile, root }) {
       const parsed = parseBundle(bundle);
       const rootReal = await optionalRoot(ctx, root);
@@ -830,7 +894,7 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
       root: RootArg,
     },
     outputSchema: TaskDescriptorOutput,
-    annotations: READ,
+    annotations: ACT,
     async handler(ctx, { bundle, profile, root }) {
       // Validate synchronously so a malformed bundle / disallowed root is an immediate error,
       // not a task that fails two seconds later.
@@ -936,6 +1000,14 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
     annotations: ACT,
     async handler(ctx, { sessionId, artifacts }) {
       guardPayloadSize("artifacts", artifacts);
+      const tooDeep = findJsonTooDeep(artifacts);
+      if (tooDeep !== undefined) {
+        throw new AxiomError(
+          "ERR_INVALID_PLAN",
+          `artifacts nest ${tooDeep.depth} levels deep, over the ${MAX_PLAN_JSON_DEPTH} limit`,
+          { details: { at: tooDeep.at, depth: tooDeep.depth, max: MAX_PLAN_JSON_DEPTH } },
+        );
+      }
       const parsed = z.array(PlanArtifactSchema).safeParse(artifacts);
       if (!parsed.success) {
         throw new AxiomError("ERR_INVALID_PLAN", "artifacts do not match PlanArtifactSchema", {
@@ -989,7 +1061,8 @@ export const TOOL_DEFS: readonly AnyToolDef[] = [
       profile: ProfileArg,
     },
     outputSchema: ApplyResultSchema,
-    annotations: READ,
+    // MC-13: the dry run writes staging under `<root>/.axiom/` (and runs the pre-apply checks).
+    annotations: ACT,
     async handler(ctx, { bundle, root, profile }) {
       const parsed = parseBundle(bundle);
       const { rootReal } = await resolveRoot(ctx.policy, root);
@@ -1442,6 +1515,9 @@ async function compileToBundle(
   const opts: Parameters<typeof compilePlan>[1] = {
     store: store ?? "inline",
     emitters: ctx.emitters ?? NO_EMITTERS,
+    // Provenance (A1-16): both `axiom_plan_compile` and `axiom_plan_seal` funnel through here,
+    // so a sealed chunked plan and a one-shot compile of the same Plan agree byte for byte.
+    toolchainVersion: PACKAGE_VERSION,
   };
   if (rootReal !== undefined) opts.root = rootReal;
   const { bundle } = await withEmitterHint(compilePlan(plan, opts));

@@ -56,6 +56,23 @@ const guards = readdirSync(SCRIPTS_DIR)
   .filter((f) => !skips.some((s) => f.includes(s)))
   .sort();
 
+// A filter that matched nothing is a broken invocation, not a pass: `run-guards nonexistent`
+// printing "0/0 passed" hides both a typo in CI and a guard set that lost every file.
+if (guards.length === 0) {
+  const why =
+    only.length > 0
+      ? `no guard matches ${only.map((o) => JSON.stringify(o)).join(", ")}`
+      : "no scripts/check-*.mjs guards found";
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, passed: 0, total: 0, ms: 0, guards: [], error: why })}\n`,
+    );
+  } else {
+    console.error(`FAIL  run-guards: ${why}`);
+  }
+  process.exit(1);
+}
+
 const limit = Math.max(
   1,
   Math.min(guards.length, Number(process.env.GUARD_CONCURRENCY) || Math.min(8, cpus().length)),

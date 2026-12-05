@@ -313,8 +313,8 @@ export async function reportMain(argv: readonly string[], io: ReportIo): Promise
     return 2;
   }
   if (values.out === undefined && values.json !== true) {
-    io.stderr("axiom report: --out <file.html> is required (or --json)");
-    return 2;
+    // S-1417: a default output beats a usage error - a bare `axiom report` must produce a file.
+    values.out = "axiom-report.html";
   }
   try {
     const cwd = io.cwd ?? process.cwd();

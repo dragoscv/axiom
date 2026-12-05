@@ -6,7 +6,8 @@
 
 | Version | Status |
 |---------|--------|
-| **3.x** | Supported — current line |
+| **4.x** | Supported — current line |
+| 3.x | Supported — security fixes until 4.1, then unsupported |
 | 2.7.x | Unsupported — the 2.x gate has bypasses fixed in 3.0; upgrade to 3.x |
 | < 2.7 | Unsupported — upgrade to 3.x |
 | 1.0.x | Deprecated on npm, no fixes. Known issues: manifest hash not content-bound, `git` spawned with `shell: true` and user strings, no rollback. Upgrade — see [MIGRATION.md](MIGRATION.md) |

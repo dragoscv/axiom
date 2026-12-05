@@ -11,6 +11,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths-ignore:
       - "docs/**"
       - "apps/site/**"
@@ -37,6 +38,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      quality: ${{ steps.matrix.outputs.quality }}
+      rust: ${{ steps.matrix.outputs.rust }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +64,23 @@ jobs:
             esac
           done <<< "$files"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Matrix (Node 24/26; macOS only on main and tags)
+        id: matrix
+        # macOS minutes bill 10x. A push means main or a `v*` tag (the only push triggers); a pull
+        # request runs ubuntu + windows only. The lists are JSON arrays consumed by `fromJSON`.
+        run: |
+          set -euo pipefail
+          quality='[{"os":"ubuntu-24.04","node":24},{"os":"ubuntu-24.04","node":26},{"os":"windows-2025","node":24},{"os":"windows-2025","node":26}'
+          rust='[{"os":"ubuntu-24.04"},{"os":"windows-2025"}'
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            quality="${quality}"',{"os":"macos-15","node":24},{"os":"macos-15","node":26}'
+            rust="${rust}"',{"os":"macos-15"}'
+          fi
+          quality="${quality}"']'
+          rust="${rust}"']'
+          echo "quality=${quality}" >> "$GITHUB_OUTPUT"
+          echo "rust=${rust}" >> "$GITHUB_OUTPUT"
 
   docs-guards:
     # Always runs (also for code PRs): only Node, no install — these guards import node:* only.
@@ -87,13 +107,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Node 24 (current LTS) on every OS; the Node 22 floor (engines >=22.14) only on ubuntu —
-        # Node-version bugs are not OS-specific, and this halves the windows/macos minutes.
-        include:
-          - { os: ubuntu-24.04, node: 22 }
-          - { os: ubuntu-24.04, node: 24 }
-          - { os: windows-2025, node: 24 }
-          - { os: macos-15, node: 24 }
+        # Node 24 (LTS) + 26 on ubuntu and windows; macOS only on a push (main + tags). The
+        # combination is computed in the `changes` job so a PR does not spin a 10x macOS runner.
+        include: ${{ fromJSON(needs.changes.outputs.quality) }}
     env:
       CODE: ${{ needs.changes.outputs.code }}
     steps:
@@ -158,12 +174,18 @@ jobs:
           retention-days: 7
 
   rust:
-    # crates/axiom-hook — the native gate client (std only, no crates). rustup is preinstalled
-    # on GitHub runners, so no toolchain action (and no new pin) is needed.
-    name: rust / axiom-hook
+    # crates/axiom-hook - the native gate client (std only, no crates). rustup is preinstalled on
+    # GitHub runners, so no toolchain action (and no new pin) is needed. Built on linux, windows
+    # and macos: the crate is shipped for every target, and a windows-only path bug is real.
+    name: rust / axiom-hook / ${{ matrix.os }}
     needs: changes
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Computed in `changes`: macos (10x minutes) only on a push (main + tags).
+        include: ${{ fromJSON(needs.changes.outputs.rust) }}
     env:
       CODE: ${{ needs.changes.outputs.code }}
     defaults:

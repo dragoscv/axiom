@@ -2,7 +2,7 @@
   "name": "axiom-axm",
   "displayName": "AXIOM — agent write gate + .axm",
   "description": "AXIOM, the transactional write gate for coding agents, in VS Code: a status bar showing the gate state of the workspace, Doctor / Init / Stats / Explain commands, and full language support for .axm plans (diagnostics, completion, hover, outline, formatting, semantic highlighting).",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
   "publisher": "dragoscv",
   "license": "MIT",
@@ -48,7 +48,12 @@
   "main": "./dist/extension.cjs",
   "activationEvents": [
     "onStartupFinished",
-    "onLanguage:axm"
+    "onLanguage:axm",
+    "onView:axiom.decisions",
+    "workspaceContains:.axiom",
+    "workspaceContains:.vscode/mcp.json",
+    "workspaceContains:.github/hooks/axiom-gate.json",
+    "workspaceContains:.claude/settings.json"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -85,6 +90,103 @@
         "command": "axiom.refresh",
         "title": "Refresh gate status",
         "category": "AXIOM"
+      },
+      {
+        "command": "axiom.doctorQuick",
+        "title": "Doctor (quick)",
+        "category": "AXIOM"
+      },
+      {
+        "command": "axiom.undoSession",
+        "title": "Undo a session",
+        "category": "AXIOM"
+      },
+      {
+        "command": "axiom.openDecisions",
+        "title": "Open decisions view",
+        "category": "AXIOM"
+      },
+      {
+        "command": "axiom.decisionsRefresh",
+        "title": "Refresh decisions",
+        "category": "AXIOM",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "axiom.showDecision",
+        "title": "Show decision",
+        "category": "AXIOM"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "axiom.decisions",
+          "name": "AXIOM Decisions",
+          "contextualTitle": "AXIOM",
+          "icon": "$(shield)"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "axiom.showDecision",
+          "when": "false"
+        },
+        {
+          "command": "axiom.decisionsRefresh",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "axiom.decisionsRefresh",
+          "when": "view == axiom.decisions",
+          "group": "navigation"
+        }
+      ]
+    },
+    "walkthroughs": [
+      {
+        "id": "axiom.getStarted",
+        "title": "Get started with AXIOM",
+        "description": "Set up the write gate, read its state, and review the decision journal.",
+        "steps": [
+          {
+            "id": "axiom.setup",
+            "title": "Set up AXIOM in this folder",
+            "description": "Write the hook, MCP and gate-profile files.\n[Run AXIOM: Init](command:axiom.init)",
+            "media": {
+              "markdown": "walkthroughs/get-started.md"
+            },
+            "completionEvents": [
+              "onCommand:axiom.init"
+            ]
+          },
+          {
+            "id": "axiom.status",
+            "title": "Check the gate state",
+            "description": "Doctor reports what is set up and what is missing.\n[Run AXIOM: Doctor](command:axiom.doctor)",
+            "media": {
+              "markdown": "walkthroughs/get-started.md"
+            },
+            "completionEvents": [
+              "onCommand:axiom.doctor"
+            ]
+          },
+          {
+            "id": "axiom.decisions",
+            "title": "Review the decision journal",
+            "description": "See one row per judged write, with its rule, code and time.\n[Open decisions](command:axiom.openDecisions)",
+            "media": {
+              "markdown": "walkthroughs/get-started.md"
+            },
+            "completionEvents": [
+              "onCommand:axiom.openDecisions"
+            ]
+          }
+        ]
       }
     ],
     "configuration": {
