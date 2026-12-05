@@ -90,6 +90,19 @@ describe("decision journal hash chain (S-1414)", () => {
     expect(v.breaks).toEqual([]);
   });
 
+  it("links to the true last line of a journal larger than the tail window", async () => {
+    // Long lines (> 64 KB together) so the last line is found by reading only the file's end.
+    for (let i = 0; i < 40; i++) {
+      await appendDecision(root, rec({ paths: [`src/${"x".repeat(4000)}${i}.ts`] }));
+    }
+    const before = (await readFile(file(), "utf8")).split(/\r?\n/).filter((l) => l.trim() !== "");
+    expect(before.join("\n").length).toBeGreaterThan(64 * 1024);
+    const next = await appendDecision(root, rec({ decision: "allow" }));
+    expect(next.seq).toBe(41);
+    expect(next.prev).toBe(`sha256:${sha256Hex(before[before.length - 1] as string)}`);
+    expect((await verifyDecisions(root)).ok).toBe(true);
+  });
+
   it("catches a flipped decision, a deleted line and a forged line", async () => {
     await appendDecision(root, rec({ decision: "deny", code: "house.forcePush" }));
     await appendDecision(root, rec({ decision: "deny", code: "path.deny" }));

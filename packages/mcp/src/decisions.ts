@@ -349,6 +349,49 @@ function lastOf(text: string): { seq: number; hash: string } {
   return { seq, hash: lineHash(last) };
 }
 
+const TAIL_WINDOW_BYTES = 64 * 1024;
+
+/**
+ * The last line's `seq` and hash, read from the END of the file only: the journal grows without
+ * bound between rotations (160 MB+ in a busy repo) and reading it whole on every gate call cost
+ * ~400 ms. `undefined` when the file is missing/empty, or the last line carries no numeric `seq`
+ * (a 3.x line, whose position needs a full count) — the caller then reads the whole file.
+ */
+async function lastLineOf(file: string): Promise<{ seq: number; hash: string } | undefined> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(file, "r");
+    const size = (await handle.stat()).size;
+    let window = Math.min(size, TAIL_WINDOW_BYTES);
+    while (window > 0) {
+      const buf = Buffer.alloc(window);
+      await handle.read(buf, 0, window, size - window);
+      const lines = buf
+        .toString("utf8")
+        .split(/\r?\n/)
+        .filter((l) => l.trim() !== "");
+      // A window that starts mid-file may cut its first line; a usable last line needs a newline before it.
+      const complete = window === size ? lines : lines.slice(1);
+      const last = complete[complete.length - 1];
+      if (last !== undefined) {
+        try {
+          const o = JSON.parse(last) as { seq?: unknown };
+          return typeof o.seq === "number" ? { seq: o.seq, hash: lineHash(last) } : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      if (window === size) return undefined;
+      window = Math.min(size, window * 4);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 /**
  * Where the next line links to. The head file answers it in O(1); a missing or foreign head
  * (first run, rotation, or a lost write) falls back to reading the file, which is then small.
@@ -356,9 +399,12 @@ function lastOf(text: string): { seq: number; hash: string } {
 async function tailOf(root: string): Promise<{ seq: number; hash: string }> {
   // Only the CURRENT file can hold something newer than the head; after a rotation it is empty and
   // the head still names the newest line, which lives in the archive.
+  const file = path.join(root, DECISIONS_FILE);
+  const fromTail = await lastLineOf(file);
+  if (fromTail !== undefined) return fromTail;
   let current = "";
   try {
-    current = await readFile(path.join(root, DECISIONS_FILE), "utf8");
+    current = await readFile(file, "utf8");
   } catch {
     current = "";
   }
