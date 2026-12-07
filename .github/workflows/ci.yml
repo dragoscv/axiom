@@ -148,6 +148,12 @@ jobs:
         # from the registry" (runs 35506503730, 35507489074) while the release was in flight.
         run: node scripts/run-guards.mjs --strict --skip=release-complete
 
+      # The retired brand term must not reappear as display copy anywhere new.
+      # Baseline ratchet: rename/codai-to-codwen.baseline.json may only shrink.
+      - name: Rename display ratchet (retired brand term)
+        if: env.CODE == 'true'
+        run: node scripts/ci/check-rename-display.mjs
+
       - name: Upload coverage
         if: always() && env.CODE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
