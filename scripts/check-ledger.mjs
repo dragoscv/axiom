@@ -19,9 +19,19 @@ function cliEntry() {
   } catch {
     /* not installed locally; fall through */
   }
-  const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8", shell: true });
+  const npmRoot = spawnSync("npm", ["root", "-g"], {
+    encoding: "utf8",
+    shell: true,
+    windowsHide: true,
+  });
   if (npmRoot.status === 0) {
-    const bin = join(npmRoot.stdout.trim(), "@codwen", "standard", "bin", "codwen.mjs");
+    const bin = join(
+      npmRoot.stdout.trim(),
+      "@codwen",
+      "standard",
+      "bin",
+      "codwen.mjs",
+    );
     if (existsSync(bin)) return bin;
   }
   for (const cand of [
@@ -34,8 +44,12 @@ function cliEntry() {
 }
 const entry = cliEntry();
 if (!entry) {
-  console.error("ledger gate: @codwen/standard not found (npm i -g @codwen/standard)");
+  console.error(
+    "ledger gate: @codwen/standard not found (npm i -g @codwen/standard)",
+  );
   process.exit(0);
 }
-const r = spawnSync(process.execPath, [entry, "track", "check"], { stdio: "inherit" });
+const r = spawnSync(process.execPath, [entry, "track", "check"], {
+  stdio: "inherit",
+});
 process.exit(r.status === null ? 0 : r.status);
