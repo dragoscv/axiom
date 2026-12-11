@@ -1,0 +1,28 @@
+{
+  "$comment": "The contexts the 'main: required checks' ruleset requires, keyed by the workflow JOB that reports them. GitHub matches a required context against the CHECK RUN NAME (the job's `name:`, matrix expanded), never against the job id — see scripts/check-required-checks.mjs. Editing a job's display name means editing this file too, in the same change.",
+  "ruleset": "main: required checks",
+  "checks": [
+    { "job": "changes", "contexts": ["changes"] },
+    { "job": "docs-guards", "contexts": ["docs guards"] },
+    {
+      "job": "quality",
+      "contexts": [
+        "ubuntu-24.04 / node 22",
+        "ubuntu-24.04 / node 24",
+        "windows-2025 / node 24",
+        "macos-15 / node 24"
+      ]
+    },
+    { "job": "rust", "contexts": ["rust / axiom-hook"] },
+    {
+      "job": "golden-cross-os",
+      "contexts": [
+        "golden digests / ubuntu-24.04",
+        "golden digests / macos-15",
+        "golden digests / windows-2025"
+      ]
+    },
+    { "job": "conformance", "contexts": ["mcp conformance / ubuntu"] },
+    { "job": "verify-action", "contexts": ["verify-tree action / ubuntu"] }
+  ]
+}
