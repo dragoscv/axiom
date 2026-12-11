@@ -1,0 +1,83 @@
+---
+// Starlight Footer override: the default footer's edit-link, "last updated" and pagination,
+// plus the legal links the site is required to surface (privacy policy and terms). Registered as
+// `components.Footer` in astro.config.mjs. The targets are generated from docs/legal/*.md by
+// scripts/sync-docs.mjs.
+import { Icon } from "@astrojs/starlight/components";
+import EditLink from "virtual:starlight/components/EditLink";
+import LastUpdated from "virtual:starlight/components/LastUpdated";
+import Pagination from "virtual:starlight/components/Pagination";
+import config from "virtual:starlight/user-config";
+---
+
+<footer class="sl-flex">
+	<div class="meta sl-flex">
+		<EditLink />
+		<LastUpdated />
+	</div>
+	<Pagination />
+
+	<nav class="legal sl-flex" aria-label="Legal">
+		<a href="/axiom/legal/privacy/">Privacy</a>
+		<a href="/axiom/legal/terms/">Terms</a>
+	</nav>
+
+	{
+		config.credits && (
+			<a class="kudos sl-flex" href="https://starlight.astro.build">
+				<Icon name={'starlight'} /> {Astro.locals.t('builtWithStarlight.label')}
+			</a>
+		)
+	}
+</footer>
+
+<style>
+	@layer starlight.core {
+		footer {
+			flex-direction: column;
+			gap: 1.5rem;
+		}
+		.meta {
+			gap: 0.75rem 3rem;
+			justify-content: space-between;
+			flex-wrap: wrap;
+			margin-top: 3rem;
+			font-size: var(--sl-text-sm);
+			color: var(--sl-color-gray-3);
+		}
+		.meta > :global(p:only-child) {
+			margin-inline-start: auto;
+		}
+
+		.legal {
+			gap: 1.5rem;
+			font-size: var(--sl-text-sm);
+		}
+		.legal a {
+			color: var(--sl-color-gray-3);
+			text-decoration: none;
+		}
+		.legal a:hover {
+			color: var(--sl-color-white);
+			text-decoration: underline;
+		}
+
+		.kudos {
+			align-items: center;
+			gap: 0.5em;
+			margin: 1.5rem auto;
+			font-size: var(--sl-text-xs);
+			text-decoration: none;
+			color: var(--sl-color-gray-3);
+		}
+		.kudos:hover {
+			color: var(--sl-color-white);
+		}
+	}
+
+	@layer starlight.components {
+		.kudos :global(svg) {
+			color: var(--sl-color-orange);
+		}
+	}
+</style>
