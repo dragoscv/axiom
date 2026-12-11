@@ -92,6 +92,7 @@ are published at `https://dragoscv.github.io/axiom/schemas/v3/<Kind>.schema.json
 | [brivio](integration/brivio.md) | `guard.external` over a 75-guard suite, tasks for the full run |
 | [metu](integration/metu.md) | `repo.requireCompanion` rules transcribed from skills |
 | [agentq](integration/agentq.md) | The gate profile and command rules used alongside the agentq build/commit queue |
+| [UVO](integration/uvo.md) | Prior-art citation only: why UVO cites AXIOM's ideas without depending on it, the stable external interface and the ceiling (ADR 0002) |
 
 ## Design & research
 

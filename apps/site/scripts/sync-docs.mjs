@@ -75,7 +75,7 @@ const ORDER = {
     "axm-syntax",
     "versioning",
   ],
-  integration: ["harnesses", "github-action", "vscode", "codai", "brivio", "metu", "agentq"],
+  integration: ["harnesses", "github-action", "vscode", "codai", "brivio", "metu", "agentq", "uvo"],
   design: ["v2-architecture", "decisions"],
   "spec/attestation/apply": ["v1"],
   "spec/attestation/agent-decision": ["v0.1"],
