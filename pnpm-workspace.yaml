@@ -36,7 +36,7 @@ catalog:
   "@astrojs/starlight": 0.42.6
   astro-mermaid: 2.1.0
   mermaid: 12.1.0
-  happy-dom: 21.0.1
+  happy-dom: 21.0.4
   starlight-links-validator: 0.27.0
   starlight-github-alerts: 0.5.0
   sharp: 0.35.5
