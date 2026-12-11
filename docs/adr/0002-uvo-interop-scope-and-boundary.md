@@ -40,6 +40,14 @@ reference implementation is Apache-2.0 and Rust-based (e.g. UVO) must treat Axio
 not a dependency or a normative reference**, and must not print Axiom's `apiVersion` or predicate
 URIs as its own.
 
+## Note for the citing consumer (2026-12-11)
+
+UVO's instruction set has since grown to **sixteen** kinds — the four most recent
+are `Pledge` (GD-0008), `Lend` (GD-0009), `Attest` (GD-0010) and `Prove`
+(GD-0011) — and its reference plus two independent implementations agree on every
+frozen conformance vector. Axiom provides none of that economic or authority model
+and must not implement it: the citation stays prior-art only.
+
 ## Related
 
 - `docs/reference/versioning.md`, `PLAN.md §1`, `docs/concepts/trust-model.md`
