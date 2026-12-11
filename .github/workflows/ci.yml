@@ -76,8 +76,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Tracker sync · stale markers · action pins
-        run: node scripts/run-guards.mjs tracker-sync stale-markers action-pins
+      # `required-checks`: the controls this job's own name — renaming a job without updating
+      # .github/required-checks.json would otherwise silently require a context that never
+      # reports, which blocks every merge to main with nothing red (see the guard's header).
+      - name: Tracker sync · stale markers · action pins · required checks
+        run: node scripts/run-guards.mjs tracker-sync stale-markers action-pins required-checks
 
   quality:
     name: ${{ matrix.os }} / node ${{ matrix.node }}
