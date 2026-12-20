@@ -1,0 +1,112 @@
+{
+  "findings": [
+    {
+      "id": "MC-2",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "a5b3c37",
+      "test": "packages/mcp/src/server.test.ts",
+      "what": "a failed call no longer violates the output schema it advertises"
+    },
+    {
+      "id": "MC-3",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "4e8d9a8",
+      "test": "packages/mcp/src/server.test.ts",
+      "what": "cross-chunk error mapping is structural, so documented codes survive"
+    },
+    {
+      "id": "MC-4",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "4e8d9a8",
+      "test": "packages/mcp/src/http.test.ts",
+      "what": "Origin is validated on both HTTP legs and sessions are capped"
+    },
+    {
+      "id": "MC-5",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "f7facdc",
+      "test": "packages/mcp/src/server.test.ts",
+      "what": "resources/read is 10 s private, not 24 h public"
+    },
+    {
+      "id": "MC-6",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "8718b36",
+      "test": "packages/mcp/src/server.test.ts",
+      "what": "an unknown resource answers -32602"
+    },
+    {
+      "id": "MC-7",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "3da2837",
+      "test": "packages/mcp/src/elicit-replay.test.ts",
+      "what": "a confirmation round is single use"
+    },
+    {
+      "id": "MC-10",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "59e769e",
+      "test": "packages/mcp/src/mcp-pin.test.ts",
+      "what": "axiom pin covers cwd, envFile and the header names"
+    },
+    {
+      "id": "MC-11",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "0fcdaed",
+      "test": "packages/mcp/src/acp.test.ts",
+      "what": "the ACP proxy judges a request that carries only a toolCallId"
+    },
+    {
+      "id": "MC-12",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "fb2e4a0",
+      "test": "packages/mcp/src/acp.test.ts",
+      "what": "the ACP proxy gates fs/write_text_file and terminal/create"
+    },
+    {
+      "id": "MC-13",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "28cd02c",
+      "test": "packages/mcp/src/tools-spec.test.ts",
+      "what": "check, check_start and apply_dry_run are not read-only"
+    },
+    {
+      "id": "MC-19",
+      "area": "mcp",
+      "status": "fixed",
+      "commit": "49561f4",
+      "test": "packages/mcp/src/input-validation.test.ts",
+      "what": "a rejected argument is a coded tool error"
+    },
+    {
+      "id": "MC-17",
+      "area": "mcp",
+      "status": "accepted",
+      "what": "the generated spec is 154 KB; the only cheap fix puts $ref on the wire, which broke VS Code and Gemini"
+    },
+    {
+      "id": "MC-21",
+      "area": "mcp",
+      "status": "deviation",
+      "what": "long-running work is modelled as ordinary tools (decision D-24)"
+    },
+    {
+      "id": "S-1433",
+      "area": "report",
+      "status": "fixed",
+      "commit": "069545f",
+      "test": "docs/research/2026-11-11-reality-check-2.md",
+      "what": "the reality check #2 report is committed"
+    }
+  ]
+}

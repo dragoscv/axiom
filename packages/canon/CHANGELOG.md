@@ -1,5 +1,9 @@
 # @codai/axiom-canon
 
+## 4.0.0
+
+No changes in this release.
+
 ## 3.0.0
 
 ### Major Changes

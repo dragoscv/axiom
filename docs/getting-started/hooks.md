@@ -277,7 +277,7 @@ never `axiom-hook`. `axiom doctor` reports `hook.post.<harness>`: `ok`; `warn` w
 - when a resident daemon answers `/v1/health`: every axiom **gate** command switches from `axiom`
   to `axiom-hook` (`axiom.cmd` → `axiom-hook.exe`), and a Claude command hook becomes the daemon
   HTTP hook; foreign hooks and the `--post` entries are left alone;
-- MCP entries running `npx -y @codai/axiom-mcp@2 mcp --root X` (`.vscode/mcp.json`,
+- MCP entries running `npx -y @codai/axiom-mcp@<major> mcp --root X` (`.vscode/mcp.json`,
   `.cursor/mcp.json`, `.gemini/settings.json`, `.junie/mcp/mcp.json`, `[mcp_servers.axiom]` in
   `.codex/config.toml`) become `axiom mcp --root X` when the global bin is on `PATH`; otherwise they
   stay on `npx` with a note;

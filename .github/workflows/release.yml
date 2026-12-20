@@ -6,8 +6,8 @@ name: Release
 # Prerequisite (one-time, per package on npmjs.com): Settings → Trusted
 # publishing → GitHub Actions → repo dragoscv/axiom, workflow release.yml.
 #
-# Jobs (Phase 5, D-27/D-29/D-31):
-#   preflight        workflow_dispatch only from main or a v* tag (S-1322)
+# Jobs (Phase 5 + Phase 14, D-27/D-29/D-31/S-1429):
+#   preflight        a strict SemVer v<major>.<minor>.<patch> tag, or main (manual re-run)
 #   binaries         Node 26 single executables, one native runner per target
 #                    + the native `axiom-hook` gate client (Rust, std only) on the same runner
 #   publish          build → guards → stage axiom-hook binaries into packages/axiom-hook-<os>-<cpu>
@@ -15,9 +15,13 @@ name: Release
 #                    @codai/axiom-hook-* packages (optionalDependencies of @codai/axiom-mcp, S-1318)
 #                    must never reach npm without their binary — npm refuses to re-publish a version.
 #   release-assets   SHA256SUMS + CycloneDX SBOM + Sigstore build provenance → the GitHub release,
-#                    created as a DRAFT and published + marked latest only after SHA256SUMS is attached
-#   vscode-extension .vsix attached to the release (+ Marketplace when VSCE_PAT is set)
-#                    (+ Open VSX when OVSX_PAT is set — Cursor, VSCodium, Windsurf, Gitpod)
+#                    created as a DRAFT (refusing to overwrite an already-published/immutable one),
+#                    with the breaking changes listed in the notes; published + marked latest only
+#                    after SHA256SUMS is attached
+#   hook-container-smoke  the published axiom-hook gate client, fail-closed, in a clean container
+#   vscode-package   .vsix built + attached to the release (packaging; no store credentials)
+#   vscode-publish   .vsix → Marketplace (managed identity) + Open VSX (OVSX_PAT); split from
+#                    packaging so a store-credential gap never blocks the release asset
 #   mcp-registry     server.json → registry.modelcontextprotocol.io via GitHub OIDC
 #   action-tag       moves the floating `v<major>` tag of dragoscv/axiom/action forward (never back)
 #   homebrew-tap     renders Formula/axiom.rb from SHA256SUMS → dragoscv/homebrew-tap
@@ -25,7 +29,9 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # S-1429: narrowed from `v*`; the strict SemVer check runs in `preflight` (GitHub tag
+    # filters cannot express full SemVer, so `v4.0` / `vfoo` are rejected there).
+    tags: ["v[0-9]*"]
   workflow_dispatch:
 
 # Least privilege (OpenSSF Scorecard TokenPermissions): read-only by default, each job asks for
@@ -40,6 +46,11 @@ concurrency:
 env:
   CI: "true"
   COREPACK_ENABLE_STRICT: "0"
+  # S-1429: EXACT Node pins (never a floating major). Bump deliberately; the scheduled
+  # Node-security guard (`node scripts/check-release-complete.mjs --node-security`) fails when a
+  # pinned patch is no longer the newest of its major.minor line (a missed security release).
+  AXIOM_NODE_VERSION: "24.11.1"
+  AXIOM_NODE_SEA_VERSION: "26.1.0"
 
 jobs:
   preflight:
@@ -49,19 +60,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Refuse workflow_dispatch from any other ref
+      - name: Enforce a strict SemVer v-tag (or main for a manual re-run)
         run: |
           echo "event=$GITHUB_EVENT_NAME ref=$GITHUB_REF"
           case "$GITHUB_REF" in
-            refs/heads/main|refs/tags/v*) echo "ok" ;;
-            *) echo "::error title=release::publishing is allowed only from main or a v* tag (got $GITHUB_REF)"; exit 1 ;;
+            refs/heads/main) echo "ok: manual re-run of the current version on main" ;;
+            refs/tags/*)
+              tag="${GITHUB_REF#refs/tags/}"
+              # S-1429 strict SemVer: v<major>.<minor>.<patch> with an optional -prerelease / +build.
+              # The same rule is exposed by `node scripts/check-release-complete.mjs --tag "$tag"`;
+              # sha256 of this regex must stay in step with SEMVER_TAG_RE there.
+              if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?(\+[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+                echo "::error title=release::tag '$tag' is not a SemVer v<major>.<minor>.<patch> tag"; exit 1
+              fi
+              echo "ok: $tag" ;;
+            *) echo "::error title=release::publishing is allowed only from main or a strict SemVer v* tag (got $GITHUB_REF)"; exit 1 ;;
           esac
 
   publish:
     name: build → guards → changeset publish
     needs: binaries
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write # changeset publish creates git tags
       id-token: write # npm trusted publishing (OIDC)
@@ -74,10 +94,10 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - name: Setup Node 24
+      - name: Setup Node 24 (exact pin)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ env.AXIOM_NODE_VERSION }}
           registry-url: https://registry.npmjs.org
           cache: pnpm
 
@@ -168,11 +188,11 @@ jobs:
         # 35548626466, and the miss skipped every dependent job). v2.5.2 (run 38529340088): all
         # nine packages took 5–7 min to appear. Poll up to ~10 min.
         run: |
-          for i in $(seq 1 20); do
-            if node scripts/check-release-complete.mjs --strict; then exit 0; fi
-            echo "attempt $i: registry not caught up yet; waiting 30 s"; sleep 30
-          done
-          echo "::error::packages still missing from the registry after 10 minutes"; exit 1
+          # S-1429: longer poll. `--attempts 40 --interval 30` polls up to 20 min inside one
+          # call (v2.5.2 took 5-7 min for all nine packages to appear; the old 10 min ceiling
+          # was one slow CDN from a false failure).
+          node scripts/check-release-complete.mjs --strict --attempts 40 --interval 30 \
+            || { echo "::error::packages still missing from the registry after 20 minutes"; exit 1; }
 
   binaries:
     # D-27: `node --build-sea` embeds the builder's own Node, and SEA blobs carry no version
@@ -200,10 +220,10 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - name: Setup Node 26 (embedded runtime)
+      - name: Setup Node 26 (embedded runtime, exact pin)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26
+          node-version: ${{ env.AXIOM_NODE_SEA_VERSION }}
           cache: pnpm
 
       - name: Install
@@ -300,9 +320,9 @@ jobs:
 
   release-assets:
     name: SHA256SUMS + provenance → GitHub release
-    # Covers the ten binaries (axiom + axiom-hook × 5 targets) AND the .vsix (same checksum
-    # file, same Sigstore attestation).
-    needs: [publish, binaries, vscode-extension]
+    # Covers the ten binaries (axiom + axiom-hook × 5 targets) AND the .vsix packaged by
+    # vscode-package (same checksum file, same Sigstore attestation).
+    needs: [publish, binaries, vscode-package]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -311,10 +331,10 @@ jobs:
       id-token: write # Sigstore signing
       attestations: write # actions/attest-build-provenance
     steps:
-      - name: Setup Node 24
+      - name: Setup Node 24 (exact pin)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ env.AXIOM_NODE_VERSION }}
 
       - name: Download every binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -364,16 +384,57 @@ jobs:
         with:
           subject-path: bin/*
 
+      - name: Refuse to overwrite an already-published release (S-1429)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          # D-56 enables immutable releases: once the release is published (not a draft) its
+          # assets are the attested bytes install.sh/install.ps1 resolve as latest. Refuse to
+          # clobber them - a re-run of an already-published tag is not an upgrade.
+          draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo "")
+          if [ "$draft" = "false" ]; then
+            echo "::error title=release::release $tag is already published; refusing to overwrite its assets"; exit 1
+          fi
+          echo "release $tag is absent or still a draft - safe to attach assets"
+
+      - name: Release notes list the breaking changes (S-1429)
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          notes="$RUNNER_TEMP/breaking.md"
+          # Changesets writes the major section of the fixed group into @codai/axiom-mcp's
+          # CHANGELOG; prepend it so the release page always LISTS what breaks instead of making
+          # the reader open CHANGELOG.md. Combined with --generate-notes below (notes first).
+          node -e '
+            const fs = require("fs");
+            const v = process.argv[1];
+            let out = "## Breaking changes in " + v + "\n\n";
+            try {
+              const md = fs.readFileSync("packages/mcp/CHANGELOG.md", "utf8");
+              const start = md.indexOf("\n## " + v);
+              const body = start >= 0 ? md.slice(start + 1) : "";
+              const nextH2 = body.indexOf("\n## ", 3);
+              const section = nextH2 >= 0 ? body.slice(0, nextH2) : body;
+              const m = section.match(/### Major Changes\n([\s\S]*?)(?:\n### |\n## |$)/);
+              out += m ? m[1].trimEnd() + "\n" : "_None listed in the changelog for this version._\n";
+            } catch { out += "_packages/mcp/CHANGELOG.md not found._\n"; }
+            fs.writeFileSync(process.argv[2], out);
+          ' "$v" "$notes"
+          cat "$notes"
+
       - name: Attach to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          # Created as a DRAFT (here or by vscode-extension, whichever runs first): a published
+          # Created as a DRAFT (here or by vscode-package, whichever runs first): a published
           # release without SHA256SUMS would be what install.sh/install.ps1 resolve as latest.
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --generate-notes --draft --verify-tag
+            || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --generate-notes --notes-file "$RUNNER_TEMP/breaking.md" --draft --verify-tag
           gh release upload "$tag" bin/* --repo "$GITHUB_REPOSITORY" --clobber
           # Undraft + mark latest only once SHA256SUMS is really on the release (this also
           # repairs a draft left behind by a cancelled earlier run).
@@ -555,21 +616,50 @@ jobs:
         run: |
           echo "::notice title=S-602::HOMEBREW_TAP_DEPLOY_KEY is not set - dragoscv/homebrew-tap not updated. Add a write deploy key to dragoscv/homebrew-tap and store its private key as repo secret HOMEBREW_TAP_DEPLOY_KEY."
 
-  vscode-extension:
-    # S-412: the .vsix is always built and attached to the GitHub release, then published to the
-    # VS Code Marketplace as `dragoscv.axiom-axm` — the same publisher and the same credential as
-    # `dragoscv.codai-vscode`: Entra managed identity `codai-marketplace-publisher` via GitHub OIDC
-    # (environment `marketplace-publish`, federated credential `gh-axiom-marketplace-publish`,
-    # `vsce --azure-credential`). No PAT is stored; `VSCE_PAT` is only an optional fallback
-    # (global Azure DevOps PATs retire 2026-12-01).
-    name: vscode-axm → .vsix + Marketplace (managed identity)
+  hook-container-smoke:
+    # S-1429: a fail-closed smoke of the published `axiom-hook` gate client INSIDE a clean
+    # container — the environment a CI/hook runner actually uses, which the native-runner smoke in
+    # `binaries` cannot prove (different libc, no HOME, no daemon).
+    name: axiom-hook gate smoke (clean container)
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    container:
+      image: node:24-slim
+    steps:
+      - name: Install the published hook package
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p /tmp/smoke && cd /tmp/smoke
+          npm init -y >/dev/null
+          npm install "@codai/axiom-hook-linux-x64@$v" --no-audit --no-fund --ignore-scripts
+          ./node_modules/@codai/axiom-hook-linux-x64/bin/axiom-hook --version
+
+      - name: Fail-closed gate (no daemon, empty HOME)
+        run: |
+          set -euo pipefail
+          cd /tmp/smoke
+          hook=./node_modules/@codai/axiom-hook-linux-x64/bin/axiom-hook
+          home=/tmp/empty-home; mkdir -p "$home"
+          deny=$(printf '{}' | HOME="$home" USERPROFILE="$home" AXIOM_HOOK_FALLBACK="$home/none" "$hook" gate --stdin --format cline 2>/dev/null)
+          echo "$deny"
+          case "$deny" in *'"cancel":true'*) echo "container smoke OK" ;; *) echo "::error::fail-closed smoke failed in container"; exit 1 ;; esac
+
+  vscode-package:
+    # S-412 + S-1429 SPLIT: packaging the .vsix is its own job, so a store-credential problem
+    # (Marketplace / Open VSX) can never block the GitHub release asset. It builds the .vsix,
+    # uploads it as an artifact AND attaches it to the (draft) release; the store publishes run in
+    # `vscode-publish`.
+    name: vscode-axm → .vsix (package)
     needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment: marketplace-publish
     permissions:
       contents: write # gh release create/upload
-      id-token: write # Azure OIDC → managed identity → Marketplace
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -580,7 +670,7 @@ jobs:
       - name: Setup Node 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ env.AXIOM_NODE_VERSION }}
           cache: pnpm
 
       - name: Install
@@ -603,6 +693,17 @@ jobs:
           # writes into the gitignored `.copilot-tmp/` on purpose (never into the tree).
           include-hidden-files: true
 
+      - name: Refuse to overwrite an already-published release (S-1429)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || echo "")
+          if [ "$draft" = "false" ]; then echo "::error title=release::release $tag is already published; refusing to attach the .vsix"; exit 1; fi
+          echo "release $tag is absent or still a draft - safe to attach the .vsix"
+
       - name: Attach .vsix to the GitHub release (tag pushes only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -613,6 +714,44 @@ jobs:
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --generate-notes --draft --verify-tag
           gh release upload "$tag" .copilot-tmp/axiom-axm-*.vsix --repo "$GITHUB_REPOSITORY" --clobber
+
+  vscode-publish:
+    # S-412 + S-1429 SPLIT: the STORE publishes run after packaging, so the release asset exists
+    # even when a store credential is missing. Same publisher and credential as
+    # `dragoscv.codai-vscode`: Entra managed identity `codai-marketplace-publisher` via GitHub OIDC
+    # (environment `marketplace-publish`, federated credential `gh-axiom-marketplace-publish`,
+    # `vsce --azure-credential`). No PAT is stored; `VSCE_PAT` is only an optional fallback
+    # (global Azure DevOps PATs retire 2026-12-01).
+    name: vscode-axm → Marketplace + Open VSX (store)
+    needs: vscode-package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: marketplace-publish
+    permissions:
+      contents: read
+      id-token: write # Azure OIDC → managed identity → Marketplace
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Setup Node 24 (exact pin)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.AXIOM_NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Download the packaged .vsix
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: axiom-axm-vsix
+          path: .copilot-tmp
 
       - name: Azure login (OIDC, managed identity)
         id: azlogin

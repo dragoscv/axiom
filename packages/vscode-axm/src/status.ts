@@ -57,6 +57,36 @@ export function unknownStatus(reason: string): GateStatus {
 }
 
 /**
+ * Neutral state for a folder that was never set up (no `.axiom`). Deliberately NOT a warning:
+ * opening a random folder must not paint a red status bar about missing hook files (S-1423).
+ */
+export function notSetUpStatus(): GateStatus {
+  return {
+    level: "unknown",
+    text: "$(circle-slash) AXIOM not set up",
+    tooltip:
+      "AXIOM is not set up in this folder. Run AXIOM: Init, or open a folder where `axiom init` has been run.",
+    problems: [],
+  };
+}
+
+/**
+ * The doctor verdict, except in a folder with no `.axiom`: there a "fail" caused only by missing
+ * hook / MCP files is not the user's problem yet, so it is reported as the neutral state.
+ */
+export function statusForSetup(configured: boolean, s: GateStatus): GateStatus {
+  return configured ? s : notSetUpStatus();
+}
+
+/** Screen-reader label for the status bar item (`accessibilityInformation.label`). ASCII only. */
+export function statusAccessibleLabel(s: GateStatus): string {
+  const head = `AXIOM gate: ${s.level}`;
+  return s.problems.length === 0
+    ? head
+    : `${head}, ${s.problems.length} problem(s): ${s.problems.join(", ")}`;
+}
+
+/**
  * `axiom setup doctor --json` / `axiom doctor --json` output → status bar state. Any `fail`
  * check → fail; else any `warn` → warn; else ok. Unparseable output → unknown.
  */

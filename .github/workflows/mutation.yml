@@ -20,6 +20,9 @@ on:
       - "packages/mcp/src/gate*.ts"
       - "packages/mcp/src/command-rules.ts"
       - "packages/mcp/src/shell-lex.ts"
+      - "packages/mcp/src/decisions.ts"
+      - "packages/mcp/src/self-protect.ts"
+      - "packages/mcp/src/jsonschema.ts"
       - "scripts/mutation-smoke.mjs"
       - ".github/workflows/mutation.yml"
   pull_request:
@@ -32,6 +35,9 @@ on:
       - "packages/mcp/src/gate*.ts"
       - "packages/mcp/src/command-rules.ts"
       - "packages/mcp/src/shell-lex.ts"
+      - "packages/mcp/src/decisions.ts"
+      - "packages/mcp/src/self-protect.ts"
+      - "packages/mcp/src/jsonschema.ts"
       - "scripts/mutation-smoke.mjs"
       - ".github/workflows/mutation.yml"
   workflow_dispatch:

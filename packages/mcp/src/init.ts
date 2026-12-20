@@ -10,7 +10,7 @@
  * AXIOM can act on (Claude Code, Codex, VS Code/Copilot) also gets the post-write check (S-1205).
  */
 import { execFile } from "node:child_process";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { request } from "node:http";
 import * as path from "node:path";
 import { resolveContained, unifiedDiff, writeAtomic } from "@codai/axiom-apply";
@@ -26,8 +26,10 @@ import {
   isLoopbackHost,
   readDaemonState,
 } from "./daemon-proto.js";
+import { type HookBin, type HookSelfTest, resolveHookBin, selfTestHook } from "./hook-bin.js";
 import { OPENCODE_PLUGIN_JS } from "./opencode-plugin.js";
 import { realDir } from "./roots.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 export const HARNESSES = [
   "copilot",
@@ -95,6 +97,10 @@ export interface InitOptions {
    * Never creates a file that is not there; never removes a user key.
    */
   upgrade?: boolean;
+  /** S-1420: user-level install - `root` is the home directory, so no repo profile is written. */
+  user?: boolean;
+  /** S-1417: the starting posture written into the gate profile (`starter` / `strict` / `shared-clone`). */
+  preset?: Preset;
   /** S-1207: write the managed/enterprise policy layers into `out` (never system paths). */
   managed?: { out: string };
   /**
@@ -106,6 +112,10 @@ export interface InitOptions {
   locateBin?: BinLocator;
   /** Test seam (upgrade): is a resident daemon answering health? Default reads ~/.axiom/daemon.json. */
   daemonRunning?: () => Promise<boolean>;
+  /** Test seam: the native hook client (default `resolveHookBin()`); `undefined` = not installed. */
+  resolveHookBin?: () => Promise<HookBin | undefined>;
+  /** Test seam: the self-test of a resolved client (default the real one, one canned allow run). */
+  hookSelfTest?: (bin: HookBin) => Promise<HookSelfTest>;
 }
 
 /** Root-relative files `init` owns (doctor reads the same list). */
@@ -138,6 +148,80 @@ export const GITIGNORE_LINES = [
   "!.axiom/mcp-pins.json",
 ];
 
+/**
+ * Harness files `init` MERGES a gate entry into. `setup off` strips that entry back out and
+ * leaves the rest of the file exactly as it was (`unwire`).
+ */
+export const HOOK_MERGE_FILES = [
+  INIT_FILES.copilotHook,
+  INIT_FILES.claudeSettings,
+  INIT_FILES.cursorHooks,
+  INIT_FILES.devinHooks,
+  INIT_FILES.windsurfHooks,
+  INIT_FILES.codexHooks,
+  INIT_FILES.geminiSettings,
+] as const;
+
+/** Harness files `init` OWNS outright: they exist only to run AXIOM's gate. */
+export const HOOK_OWNED_FILES = [
+  INIT_FILES.clineHook,
+  INIT_FILES.clineHookPs1,
+  INIT_FILES.kiroHook,
+  INIT_FILES.opencodePlugin,
+] as const;
+
+/** Files `init` merges the AXIOM MCP server entry into. */
+export const MCP_MERGE_FILES = [INIT_FILES.mcp, INIT_FILES.cursorMcp, INIT_FILES.junieMcp] as const;
+
+/** The end-user skill `setup init --user` drops into a Claude-format home (S-1420). */
+export const USER_SKILL = ".claude/skills/axiom/SKILL.md";
+
+export const USER_SKILL_MD = [
+  "---",
+  "name: axiom",
+  "description: Drive the AXIOM write gate - wire a repository, read a decision, undo a session.",
+  "---",
+  "",
+  "# AXIOM",
+  "",
+  "AXIOM is a write gate: it judges the tool calls an agent makes and can refuse one. A refusal",
+  "carries `code`, `message` and, when there is one, `details.hint` - branch on `code`.",
+  "",
+  "## Wire a repository",
+  "",
+  "```sh",
+  "axiom setup init                      # hooks + MCP + policy in the current repository",
+  "axiom setup init --preset starter|strict|shared-clone",
+  "axiom setup init --user               # wire every repository under this home",
+  "axiom setup doctor                    # is this machine + root wired correctly?",
+  "```",
+  "",
+  "## Read a decision",
+  "",
+  "```sh",
+  'axiom explain "<command or path>"     # why the gate decided what it did',
+  "axiom explain -1                      # the most recent decision",
+  "axiom try                             # judge canned calls with this repo's policy",
+  "axiom setup stats                     # decisions, latency per harness, silent-gate alarms",
+  "```",
+  "",
+  "## Undo",
+  "",
+  "```sh",
+  "axiom journal sessions                # one row per (agent, session), oldest first",
+  "axiom journal undo last               # restore every file the last session wrote",
+  "```",
+  "",
+  "## Turn it off",
+  "",
+  "```sh",
+  "axiom setup off     # stop the gate running (the policy and the journal stay)",
+  "axiom setup on      # put it back",
+  "axiom setup remove  # take the hooks, the MCP entry and the policy out",
+  "```",
+  "",
+].join("\n");
+
 /** Lines that ignore the `.axiom` directory itself — negations below it can never apply. */
 const AXIOM_DIR_IGNORES = new Set([".axiom", ".axiom/", "/.axiom", "/.axiom/"]);
 
@@ -152,19 +236,112 @@ export async function gitignoreHidesPolicy(root: string): Promise<boolean> {
 export const GATE_COMMAND_RE = /\baxiom(?:-hook)?\b.*\bgate\b/;
 
 /**
+ * Keys whose string value a harness will actually RUN. Reality check #2 (OPS-7): the fleet view
+ * walked EVERY string in a hook document, so the `_note` prose of a file whose `preToolUse` was an
+ * empty array ("...the axiom gate runs from the user-level hook...") counted as wiring — 28
+ * checkouts were reported as protected while nothing ran.
+ */
+const COMMAND_KEYS: ReadonlySet<string> = new Set([
+  "command",
+  "bash",
+  "powershell",
+  "cmd",
+  "script",
+  "run",
+]);
+
+/** Command keys only ONE platform's harness runs; every other key is neutral. */
+const WINDOWS_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(["powershell", "cmd"]);
+const POSIX_ONLY_COMMAND_KEYS: ReadonlySet<string> = new Set(["bash", "sh", "zsh"]);
+
+/**
+ * Whether a harness RUNS the command under this key on `platform` (4.0, S-1427). One entry
+ * carries several spellings of the same call: `copilotHook` writes `command`, `bash` and
+ * `powershell`, and only the last names the `axiom.cmd` cmd-shim. `npm i -g` creates that shim on
+ * Windows and a single `axiom` on Linux/macOS (npm's `bin-links`: cmd-shim is the Windows branch),
+ * so requiring the `.cmd` everywhere reported `hook.bin: fail` — and `setup doctor` exit 2 — for a
+ * correct POSIX install while the command the harness actually runs resolved fine.
+ */
+export function commandKeyRunsOn(key: string, platform: NodeJS.Platform): boolean {
+  const k = key.toLowerCase();
+  if (WINDOWS_ONLY_COMMAND_KEYS.has(k)) return platform === "win32";
+  if (POSIX_ONLY_COMMAND_KEYS.has(k)) return platform !== "win32";
+  return true;
+}
+
+/**
+ * Every gate command a hook document declares, in document order (deduplicated). Pass `platform`
+ * to keep only the commands that platform's harness would run; `undefined` keeps every declared
+ * one, which is what the fleet view wants when it lists the wiring of a checkout.
+ */
+export function gateCommandsOf(doc: unknown, platform?: NodeJS.Platform): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, key: string | undefined): void => {
+    if (typeof v === "string") {
+      if (
+        key !== undefined &&
+        COMMAND_KEYS.has(key.toLowerCase()) &&
+        GATE_COMMAND_RE.test(v) &&
+        (platform === undefined || commandKeyRunsOn(key, platform))
+      ) {
+        out.push(v);
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, undefined);
+      return;
+    }
+    if (v !== null && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) walk(x, k);
+    }
+  };
+  walk(doc, undefined);
+  return [...new Set(out)];
+}
+
+/** Program of a hook command line: the tokens before the first shell metacharacter, unquoted. */
+export function hookArgvOf(command: string): string[] {
+  const simple = command.split(/[;|&>]/)[0] ?? "";
+  const out: string[] = [];
+  for (const m of simple.matchAll(/"([^"]*)"|'([^']*)'|([^\s"']+)/g)) {
+    const t = m[1] ?? m[2] ?? m[3] ?? "";
+    if (t !== "") out.push(t);
+  }
+  return out;
+}
+
+/** One implementation, in the module that owns the native client (re-exported for doctor/fleet). */
+export { resolveHookProgram } from "./hook-bin.js";
+
+/**
  * Seconds a hook may take. Every harness that documents a timeout lets the tool run when it
  * fires (fail-open), and a cold Windows PowerShell start alone can exceed 5 s under load.
  */
 export const HOOK_TIMEOUT_SEC = 15;
 
-export type GateBin = "axiom" | "axiom-hook";
+/**
+ * The command word every hook calls. `axiom` / `axiom-hook` are the names a shell resolves; a
+ * resolved ABSOLUTE path is also accepted (4.0, S-1412), because an npm install never puts
+ * `axiom-hook` on PATH and the self-test may find it at
+ * `@codai/axiom-hook-<platform>/bin/axiom-hook[.exe]`.
+ */
+export type GateBin = string;
 
 export function gateCommand(bin: GateBin, format: string): string {
-  return `${bin} gate --stdin --format ${format}`;
+  return `${commandWord(bin)} gate --stdin --format ${format}`;
+}
+
+/** A path with spaces must be quoted, or the shell splits the command at the first space. */
+export function commandWord(bin: GateBin): string {
+  return bin.includes(" ") && !bin.startsWith('"') ? `"${bin}"` : bin;
 }
 
 function windowsExe(bin: GateBin): string {
-  return bin === "axiom" ? "axiom.cmd" : "axiom-hook.exe";
+  if (bin === "axiom") return "axiom.cmd";
+  if (bin === "axiom-hook") return "axiom-hook.exe";
+  // A resolved absolute path already names the file (the self-test stat'd it).
+  return commandWord(bin);
 }
 
 /**
@@ -300,30 +477,54 @@ export const CLAUDE_POST_HOOK_ENTRY = {
   hooks: [{ type: "command", command: gatePostCommand("claude"), timeout: HOOK_TIMEOUT_SEC }],
 };
 
+/**
+ * npm spec of the AXIOM MCP server written into every harness entry: the SAME major as this
+ * build (A3-2/DX-3). It used to be the literal `@codai/axiom-mcp@2`, so a fresh `init` wired the
+ * 2.x server — which cannot read a 3.0+ plan or profile and carries the 2.x apply bugs
+ * (`SECURITY.md` calls that line unsupported). `doctor` and `--upgrade` read entries through
+ * `npxMcpArgs`, which accepts any spec, so an old `@2` entry is still recognised (and rewritten
+ * with `--upgrade`).
+ */
+/** Major of the running build: what every generated MCP entry must name (A3-2). */
+export const AXIOM_MCP_MAJOR: string = PACKAGE_VERSION.split(".")[0] ?? "";
+
+/** Any `@codai/axiom-mcp` version spec, with or without a major (`@2`, `@3.1.0`, bare). */
+export const AXIOM_PKG_RE: RegExp = /^@codai\/axiom-mcp(?:@[^\s]*)?$/;
+
+/** Major pinned by an `@codai/axiom-mcp@<major>` spec, or `undefined` when it names none. */
+export function axiomMcpSpecMajor(spec: string): string | undefined {
+  return /^@codai\/axiom-mcp@(\d+)(?:[.\-+].*)?$/.exec(spec)?.[1];
+}
+
+export function axiomMcpSpec(version: string = PACKAGE_VERSION): string {
+  const major = version.split(".")[0];
+  return major === undefined || major === "" ? "@codai/axiom-mcp" : `@codai/axiom-mcp@${major}`;
+}
+
 export const MCP_SERVER_ENTRY = {
   type: "stdio",
   command: "npx",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: VS Code substitutes ${workspaceFolder} itself.
-  args: ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "${workspaceFolder}"],
+  args: ["-y", axiomMcpSpec(), "mcp", "--root", "${workspaceFolder}"],
 };
 
 /** Cursor interpolates `${workspaceFolder}` in mcp.json command/args/env. */
 export const CURSOR_MCP_ENTRY = {
   command: "npx",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: Cursor substitutes ${workspaceFolder} itself.
-  args: ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "${workspaceFolder}"],
+  args: ["-y", axiomMcpSpec(), "mcp", "--root", "${workspaceFolder}"],
 };
 
 /** Harnesses without a documented workspace variable: the server starts in the project dir. */
 export const PROJECT_MCP_ENTRY = {
   command: "npx",
-  args: ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "."],
+  args: ["-y", axiomMcpSpec(), "mcp", "--root", "."],
 };
 
 export const CODEX_MCP_TOML = [
   "[mcp_servers.axiom]",
   'command = "npx"',
-  'args = ["-y", "@codai/axiom-mcp@2", "mcp", "--root", "."]',
+  `args = ["-y", "${axiomMcpSpec()}", "mcp", "--root", "."]`,
 ];
 
 export function cursorHooks(bin: GateBin = "axiom"): Record<string, unknown> {
@@ -582,12 +783,44 @@ export const GATE_PROFILE = {
   maxBytes: 262144,
   steer: "hint",
   record: true,
+  // S-1418: undo is on for an initialised repository - every allowed write keeps a pre-image, and
+  // an allowed recursive delete snapshots the tree it is about to remove (bounded).
+  undo: true,
   // 3.0 (D-44): safe by default — the house command pack, and the four irreversible git
   // operations stay denied in every mode and cannot be overridden.
   mode: "enforce",
   commands: { pack: "house" },
   hard: ["house.forcePush", "house.resetHard", "house.cleanForce", "house.worktreeRemoveForce"],
 };
+
+/** `setup init --preset` (S-1417): the three starting postures. */
+export type Preset = "starter" | "strict" | "shared-clone";
+
+export function isPreset(v: string): v is Preset {
+  return v === "starter" || v === "strict" || v === "shared-clone";
+}
+
+/**
+ * The repository gate profile to write, adjusted by the preset:
+ *   starter       the portable minimum: the `core` pack only.
+ *   shared-clone  `core` + the shared-clone workflow rules (the `house` alias) - the default.
+ *   strict        `house` plus every topic pack, `outside: deny`, no overrides, PII scanning on.
+ */
+export function presetGateProfile(preset: Preset | undefined): Record<string, unknown> {
+  const doc = JSON.parse(JSON.stringify(GATE_PROFILE)) as Record<string, unknown>;
+  const commands: Record<string, unknown> = { ...(doc.commands as Record<string, unknown>) };
+  if (preset === "starter") commands.pack = "core";
+  else if (preset === "shared-clone") commands.pack = "house";
+  else if (preset === "strict") {
+    commands.pack = "house";
+    commands.packs = ["cloud", "kubernetes", "database", "iac", "secrets"];
+    doc.outside = "deny";
+    doc.override = false;
+    doc.pii = true;
+  }
+  doc.commands = commands;
+  return doc;
+}
 
 // ------------------------------------------------- shared with doctor (S-1204) --
 
@@ -953,6 +1186,23 @@ class Writer {
     this.record(rel, "updated", r.reasons.join("; "));
   }
 
+  /** `setup off|remove`: delete a file `init` owns outright; absent → `skipped (absent)`. */
+  async removeOwned(rel: string): Promise<void> {
+    const { abs } = await resolveContained(this.root, rel);
+    const current = await readOrUndefined(abs);
+    if (current === undefined) {
+      this.record(rel, "skipped", "absent");
+      return;
+    }
+    if (this.dry) {
+      this.planned.push({ path: rel, before: current, after: "" });
+      this.record(rel, "updated", "would remove");
+      return;
+    }
+    await rm(abs, { force: true });
+    this.record(rel, "updated", "removed");
+  }
+
   async appendLines(rel: string, lines: readonly string[]): Promise<void> {
     await resolveContained(this.root, rel);
     const current = await readOrUndefined(path.join(this.root, rel));
@@ -972,6 +1222,120 @@ class Writer {
     await this.write(rel, `${prefix}${missing.join(eol)}${eol}`);
     this.record(rel, current === undefined ? "created" : "updated");
   }
+}
+
+/** An object that exists only to carry a gate command (`{type:"command",command:"axiom gate ..."}`). */
+function isGateLeaf(v: unknown): boolean {
+  if (!isRecord(v)) return false;
+  const vals = Object.values(v);
+  if (!vals.some((x) => typeof x === "string")) return false;
+  if (vals.some((x) => isRecord(x) || Array.isArray(x))) return false;
+  return gateCommandsOf(v).length > 0;
+}
+
+/** Remove every gate-command entry, and the containers it emptied, from a hook document. */
+function stripGate(node: unknown): { value: unknown; removed: number } {
+  if (Array.isArray(node)) {
+    const out: unknown[] = [];
+    let removed = 0;
+    for (const item of node) {
+      if (isGateLeaf(item)) {
+        removed++;
+        continue;
+      }
+      const r = stripGate(item);
+      removed += r.removed;
+      // A container that existed only to hold the gate entry (`{}`, or a matcher left without its
+      // `hooks` array) goes too; anything that still holds a command or an object stays.
+      if (
+        r.removed > 0 &&
+        isRecord(r.value) &&
+        !Object.values(r.value).some((x) => isRecord(x) || Array.isArray(x))
+      ) {
+        continue;
+      }
+      out.push(r.value);
+    }
+    return { value: out, removed };
+  }
+  if (isRecord(node)) {
+    const out: Record<string, unknown> = {};
+    let removed = 0;
+    for (const [k, v] of Object.entries(node)) {
+      const r = stripGate(v);
+      removed += r.removed;
+      // A key whose value became an empty array (`hooks: []`) or an empty object is gone too.
+      if (
+        r.removed > 0 &&
+        ((Array.isArray(r.value) && r.value.length === 0) ||
+          (isRecord(r.value) && Object.keys(r.value).length === 0))
+      ) {
+        continue;
+      }
+      out[k] = r.value;
+    }
+    return { value: out, removed };
+  }
+  return { value: node, removed: 0 };
+}
+
+/** `Writer.upgradeJson` edit: strip the gate entries, reporting how many went. */
+export function stripHookEntries(doc: Record<string, unknown>): string[] {
+  const r = stripGate(doc);
+  if (r.removed === 0) return [];
+  for (const k of Object.keys(doc)) delete doc[k];
+  Object.assign(doc, r.value as Record<string, unknown>);
+  return [`removed ${r.removed} axiom hook entry(ies)`];
+}
+
+/** `Writer.upgradeJson` edit: strip the AXIOM MCP server entry from `servers` / `mcpServers`. */
+export function stripAxiomMcp(doc: Record<string, unknown>): string[] {
+  const reasons: string[] = [];
+  for (const key of ["servers", "mcpServers"]) {
+    const child = doc[key];
+    if (isRecord(child) && "axiom" in child) {
+      delete child.axiom;
+      reasons.push(`${key}.axiom`);
+    }
+  }
+  return reasons;
+}
+
+export interface UnwireResult {
+  files: InitFileResult[];
+  diff?: string;
+}
+
+/**
+ * `setup off` / `setup remove`: take the gate back OUT of a repository without touching anything
+ * AXIOM did not write. `off` strips only the hook entries (the gate stops running); `remove`
+ * additionally strips the MCP server entry and the two policy files. The journal, the CAS and the
+ * undo logs are never touched. With `dryRun` nothing is written and the diff is returned instead.
+ */
+export async function unwire(
+  root: string,
+  opts: { dryRun?: boolean; mcp?: boolean; policy?: boolean } = {},
+): Promise<UnwireResult> {
+  // realpath first, exactly like `runInit` / `runManaged`: every write below goes through
+  // `resolveContained`, which compares REAL paths, so a root reached through a symlink, a junction
+  // or a Windows 8.3 alias (CI: `RUNNER~1`) had each legitimate write refused as an escape
+  // (ERR_CONTAINMENT). A root that does not exist keeps its raw path: there is nothing to unwire.
+  const abs = path.resolve(root);
+  const real = (await stat(abs).then(
+    (s) => s.isDirectory(),
+    () => false,
+  ))
+    ? await realDir(abs, "ERR_ROOT_NOT_DIR")
+    : abs;
+  const w = new Writer(real, false, opts.dryRun ?? false);
+  for (const rel of HOOK_MERGE_FILES) await w.upgradeJson(rel, stripHookEntries);
+  for (const rel of HOOK_OWNED_FILES) await w.removeOwned(rel);
+  if (opts.mcp === true) for (const rel of MCP_MERGE_FILES) await w.upgradeJson(rel, stripAxiomMcp);
+  if (opts.policy === true) {
+    await w.removeOwned(INIT_FILES.gateProfile);
+    await w.removeOwned(".axiom/axiom.json");
+  }
+  return opts.dryRun === true ? { files: w.files, diff: w.diff() } : { files: w.files };
 }
 
 type Merge = "present" | "added" | "replaced";
@@ -1215,12 +1579,37 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   const w = new Writer(root, opts.force === true, opts.dryRun === true);
   const notes: string[] = [];
   const daemon = opts.daemon === true;
-  const wire: HarnessWiring = { bin: daemon ? "axiom-hook" : "axiom", daemon, post: true };
+  // D-51/A3-3: `--daemon` prefers the native thin client, but only AFTER it answers a canned call.
+  // A bare `axiom-hook` is not on PATH after an npm install, and wiring it denied every tool call
+  // while doctor stayed green; a client that cannot answer now falls back to the node gate.
+  let bin: GateBin = "axiom";
+  if (daemon) {
+    const native = await (opts.resolveHookBin ?? resolveHookBin)();
+    const test =
+      native === undefined
+        ? undefined
+        : await (opts.hookSelfTest ?? ((b: HookBin) => selfTestHook(b, { cwd: root })))(native);
+    if (native !== undefined && test?.ok === true) {
+      bin = native.path;
+      notes.push(
+        `--daemon: native hook client (${native.path}) answered its self-test in ${Math.round(test.ms ?? 0)} ms`,
+      );
+    } else {
+      notes.push(
+        native === undefined
+          ? "--daemon: no native hook client installed; wiring the node client instead (still fast enough with the daemon up)"
+          : `--daemon: the native client at ${native.path} failed its self-test (${test?.reason ?? "unknown"}); wiring the node client instead`,
+      );
+    }
+  }
+  const wire: HarnessWiring = { bin, daemon, post: true };
   const has = (h: HarnessName) => harnesses.includes(h);
 
   await w.mergeJson(INIT_FILES.mcp, () => ({ servers: { axiom: MCP_SERVER_ENTRY } }), mergeMcp);
   if (has("copilot") || has("vscode")) {
-    const text = json(daemon ? COPILOT_HOOK_DAEMON : COPILOT_HOOK);
+    // The command is `wire.bin` (the self-test's verdict), not the raw `--daemon` flag: wiring a
+    // bare `axiom-hook` that npm never puts on PATH denies every tool call (A3-3).
+    const text = json(copilotHook(wire.bin));
     if (await isLegacyExecHook(path.join(root, INIT_FILES.copilotHook))) {
       await w.replaceOwned(
         INIT_FILES.copilotHook,
@@ -1284,15 +1673,26 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       `opencode: ${INIT_FILES.opencodePlugin} runs \`axiom gate --format claude\` before every tool and throws on deny (15 s timeout = deny); add "axiom" under "mcp" in opencode.json by hand`,
     );
   }
-  await w.owned(`.axiom/profiles/${profile}.json`, json(repoProfile(profile)));
-  await w.owned(INIT_FILES.gateProfile, json(GATE_PROFILE));
-  await w.appendLines(INIT_FILES.gitignore, GITIGNORE_LINES);
-  if (await gitignoreHidesPolicy(root)) {
+  if (opts.user === true) {
+    // Machine-wide install: the wiring and the policy live under this home, so there is no repo
+    // profile to write and no .gitignore to touch. An end-user skill drives setup/explain/undo.
+    await w.owned(USER_SKILL, USER_SKILL_MD);
+    notes.push(
+      "user-level: AXIOM gates every repository under this home; the policy is ~/.axiom/gate-profile.json",
+    );
+  } else {
+    await w.owned(`.axiom/profiles/${profile}.json`, json(repoProfile(profile)));
+  }
+  await w.owned(INIT_FILES.gateProfile, json(presetGateProfile(opts.preset)));
+  if (opts.user !== true) {
+    await w.appendLines(INIT_FILES.gitignore, GITIGNORE_LINES);
+  }
+  if (opts.user !== true && (await gitignoreHidesPolicy(root))) {
     notes.push(
       ".gitignore also ignores the whole .axiom/ directory (`.axiom/` or `/.axiom`): git cannot re-include files under an ignored directory, so .axiom/profiles/ and .axiom/gate-profile.json stay untracked — remove that line (`.axiom/*` keeps the state ignored)",
     );
   }
-  if (!(await exists(root, ".git")))
+  if (opts.user !== true && !(await exists(root, ".git")))
     notes.push("no .git here: root discovery in the gate uses cwd");
   if (daemon) {
     notes.push(
@@ -1337,8 +1737,6 @@ export function toDaemonCommand(cmd: string): string {
     .replace(/(^|[\s"'&(])axiom(?=\s+gate\b)/g, "$1axiom-hook");
 }
 
-const AXIOM_PKG_RE = /^@codai\/axiom-mcp(?:@[^\s]*)?$/;
-
 /** `npx -y @codai/axiom-mcp@2 mcp --root X` args → `["mcp", "--root", X]`; undefined = not ours. */
 export function npxMcpArgs(command: unknown, args: unknown): string[] | undefined {
   if (command !== "npx" || !Array.isArray(args)) return undefined;
@@ -1362,6 +1760,17 @@ function upgradeMcpEntry(
   const rest = npxMcpArgs(entry.command, entry.args);
   if (rest === undefined) return [];
   if (!binPresent) {
+    // No global bin to point at: keep npx, but move a stale spec forward to THIS major (A3-2).
+    // Leaving `@2` in place is what made `--upgrade` a silent no-op on an old wiring.
+    const args: unknown[] = Array.isArray(entry.args) ? entry.args : [];
+    const at = args.findIndex((a) => typeof a === "string" && AXIOM_PKG_RE.test(a));
+    const spec = axiomMcpSpec();
+    if (at >= 0 && args[at] !== spec) {
+      const next = [...args];
+      next[at] = spec;
+      entry.args = next;
+      return [`${key}.axiom: npx spec -> ${spec}`];
+    }
     skipped.npx = true;
     return [];
   }

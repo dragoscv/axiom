@@ -114,7 +114,7 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom plan emitters` | `emitters` | list the template emitters available to plan compile |
 | `axiom journal log` | `log` | the journal chain, newest first |
 | `axiom journal status` | `status` | lock holder, queue, intents, interrupted journals, last applied, chain |
-| `axiom journal verify` | - | verify the journal hash chain (broken -> exit 1, ERR_JOURNAL_CHAIN) |
+| `axiom journal verify` | - | verify a hash chain: the apply journal, or the decision journal with --decisions (broken -> exit 1, ERR_JOURNAL_CHAIN) |
 | `axiom journal undo` | `undo` | restore every file one agent session wrote through the gate |
 | `axiom journal rollback` | `rollback` | reverse-replay the journal of an applied manifest |
 | `axiom journal attest` | `attest` | gate decision journal -> in-toto agent-decision Statements (JSON Lines) |
@@ -130,8 +130,12 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom setup stats` | `stats` | gate decisions, latency per harness, silent-gate alarms |
 | `axiom setup migrate` | `migrate` | old policy files -> .axiom/axiom.json, or an AXIOM 1.x manifest -> Plan |
 | `axiom setup import-guard` | `import-guard` | PowerShell guard pattern tables -> gate profile commands JSON |
+| `axiom setup off` | - | stop the gate running here: strip the AXIOM hook entries (the policy stays) |
+| `axiom setup on` | - | re-wire a repository turned off (idempotent; the same as setup init --upgrade) |
+| `axiom setup remove` | - | take AXIOM out: hooks, the MCP entry and the policy files (the state stays) |
 | `axiom explain` | - | why the gate decided what it did: rule, profile, paths, and how to fix it |
 | `axiom journal replay` | - | re-judge one session's recorded decisions with the current profile (read-only) |
+| `axiom journal sessions` | - | undo sessions of a root: one row per (agent, session), oldest first |
 | `axiom report` | - | self-contained HTML report of gate decisions (no external assets) |
 | `axiom pin` | - | pin MCP server configs (.vscode/.cursor/.mcp.json); --check reports drift (exit 1) |
 | `axiom acp-proxy` | - | ACP stdio proxy: answers session/request_permission with the gate |
@@ -141,6 +145,9 @@ Nothing else is read: there is no root, profile or allowlist environment fallbac
 | `axiom snapshot diff` | `snapshot-diff` | compare two RepoSnapshot files: added, removed, changed |
 | `axiom gc` | - | CAS garbage collection + expired undo logs (CLI only) |
 | `axiom schema` | - | print the JSON Schema of one wire type |
+| `axiom licenses` | - | AXIOM's own licence and the third-party notices bundled into the build |
+| `axiom demo incidents` | - | the real field incidents AXIOM was built from, and the rule that catches each |
+| `axiom try` | - | run the wired harness hook against canned calls and print each decision |
 
 ## `plan`
 
@@ -439,21 +446,28 @@ registered under `.axiom/intents/` (see `apply`). Exit `0`.
 
 ### `axiom journal verify`
 
-verify the journal hash chain (broken -> exit 1, ERR_JOURNAL_CHAIN).
+verify a hash chain: the apply journal, or the decision journal with --decisions (broken -> exit 1, ERR_JOURNAL_CHAIN).
 
 ```
-axiom journal verify --root <dir>
+axiom journal verify --root <dir> [--decisions]
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `--root <dir>` | - | repository root (required; no cwd fallback) |
+| `--decisions` | - | verify .axiom/decisions.jsonl and its rotated months instead of the apply journal |
 
 ```sh
 axiom journal verify --root .
+axiom journal verify --root . --decisions
 ```
 
 <!-- notes:journal verify -->
+Verify a hash chain. Without `--decisions`, verify the root's apply chain `.axiom/journal/chain.jsonl`
+(the same engine as `axiom plan verify --journal`); with `--decisions`, verify `.axiom/decisions.jsonl`
+and its rotated months. Detects a flipped, removed or reordered line, or a torn tail. Output
+`{ ok, entries, head, firstBad? }`; **exit 0 intact, 1 broken** (the output then also carries
+`code: "ERR_JOURNAL_CHAIN"`). Pin `head` externally to detect tail truncation.
 <!-- /notes -->
 
 ### `axiom journal undo`
@@ -564,6 +578,33 @@ axiom journal replay --session copilot:abc123
 ```
 
 <!-- notes:journal replay -->
+Re-judge the recorded decisions of one session against the current profile (`--profile <file>`
+overrides it) and print what would change. Read-only: nothing is written and the decision journal
+is not modified. `--json` prints the full result object.
+<!-- /notes -->
+
+### `axiom journal sessions`
+
+undo sessions of a root: one row per (agent, session), oldest first.
+
+```
+axiom journal sessions [--root <dir>] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom journal sessions
+axiom journal sessions --json
+```
+
+<!-- notes:journal sessions -->
+One row per (agent, session) that has a captured undo snapshot for the root, oldest first:
+`{ session, agentId, first, last, files }`. Take a `session` id from here into
+`axiom journal undo --session <id>`. Needs `"undo": true` in the gate profile.
 <!-- /notes -->
 
 ## `keys`
@@ -758,6 +799,9 @@ axiom hook post --stdin --format claude
 ```
 
 <!-- notes:hook post -->
+The PostToolUse half of the gate: it checks what the tool actually changed after it ran. Same
+payload, formats and options as `axiom hook gate`; the deny document and the exit-code mapping
+follow `--format`. The Plan -> apply re-check at commit is the guarantee; this hook is the seatbelt.
 <!-- /notes -->
 
 ### `axiom hook daemon`
@@ -781,6 +825,11 @@ axiom hook daemon --root E:\gh
 ```
 
 <!-- notes:hook daemon -->
+A resident gate on loopback that answers hooks in a few milliseconds instead of starting a process
+per call. Responses are authenticated (token plus MAC); a client that cannot verify one decides
+in-process, so a broken daemon degrades to the in-process gate rather than to allow. `--root` is
+required and repeatable; `--token-env` names an env var holding a bearer token required on every
+request. Same process as `axiom serve --hook`.
 <!-- /notes -->
 
 ## `setup`
@@ -793,7 +842,8 @@ wire a repo: MCP entry, hooks, profiles, .gitignore (idempotent).
 
 ```
 axiom setup init [--root <dir>] [--harness auto|copilot|claude|codex|vscode|cursor|windsurf|gemini|junie|cline|kiro|opencode] [--daemon]
-                 [--profile-name <name>] [--force] [--upgrade] [--managed --out <dir>] [--json]
+                 [--profile-name <name>] [--preset starter|strict|shared-clone]
+                 [--user] [--force] [--upgrade] [--managed --out <dir>] [--json]
 ```
 
 Old verb (hidden alias until 4.0): `axiom init`.
@@ -804,7 +854,9 @@ Old verb (hidden alias until 4.0): `axiom init`.
 | `--harness auto\|copilot\|claude\|codex\|vscode\|cursor\|windsurf\|gemini\|junie\|cline\|kiro\|opencode` | `auto` | auto = one harness per marker directory present |
 | `--daemon` | - | hooks call the native axiom-hook client / the daemon's HTTP hook |
 | `--profile-name <name>` | `directory name` | name of .axiom/profiles/<name>.json |
+| `--preset starter\|strict\|shared-clone` | `shared-clone` | starting posture: core only, or core + shared-clone, or everything |
 | `--force` | - | overwrite existing files |
+| `--user` | - | wire the home directory: every repository under it is gated |
 | `--upgrade` | - | bring an existing wiring up to date without --force |
 | `--managed` | - | write enterprise policy files into --out instead |
 | `--out <dir>` | - | output directory for --managed |
@@ -814,6 +866,8 @@ Old verb (hidden alias until 4.0): `axiom init`.
 ```sh
 axiom setup init
 axiom setup init --dry-run
+axiom setup init --user
+axiom setup init --preset starter
 axiom setup init --harness claude --profile-name web --json
 ```
 
@@ -827,7 +881,7 @@ all under the root, each through the containment check (a symlink/junction segme
 
 | File | When | Content |
 |---|---|---|
-| `.vscode/mcp.json` | always | merges `servers.axiom` (`npx -y @codai/axiom-mcp@2 mcp --root ${workspaceFolder}`) |
+| `.vscode/mcp.json` | always | merges `servers.axiom` (`npx -y @codai/axiom-mcp@<major> mcp --root ${workspaceFolder}`) |
 | `.github/hooks/axiom-gate.json` | copilot or vscode | `preToolUse` hook with `command`/`bash` `axiom gate --stdin --format auto` and `powershell` `axiom.cmd … ; exit $LASTEXITCODE`, `timeoutSec: 15` (an exec-only file from ≤ 2.5.1 is migrated) |
 | `.claude/settings.json` | claude | merges a `hooks.PreToolUse` entry (`Write\|Edit\|MultiEdit\|NotebookEdit` → `axiom gate --stdin`, timeout 5) |
 | `.cursor/hooks.json`, `.cursor/mcp.json` | cursor | `preToolUse` + `beforeShellExecution` → `axiom gate --stdin --format cursor`, `failClosed: true`; `mcpServers.axiom` |
@@ -865,7 +919,7 @@ nothing. `--managed --out <dir>` writes enterprise policy files (Claude managed 
 is this machine + root wired correctly? (exit 2 = a check failed).
 
 ```
-axiom setup doctor [--root <dir>] [--json]
+axiom setup doctor [--root <dir>] [--json] [--fix]
 axiom setup doctor --fleet [--scan <dir>]... [--json]
 ```
 
@@ -876,11 +930,13 @@ Old verb (hidden alias until 4.0): `axiom doctor`.
 | `--root <dir>` | `.` | repository root |
 | `--fleet` | - | every wired repo + worktree slot: profile drift, stale hooks, bin skew |
 | `--scan <dir> ...` | - | with --fleet: directory whose child repos are checked (repeatable) |
+| `--fix` | - | run the allow-listed remedy of every fixable check (`bin`, `hook.bin`) at most once each, then re-check; a fixable check also carries `fixable: true` + `fix` in --json |
 | `--json` | - | print the full result object instead of the text summary |
 
 ```sh
 axiom setup doctor
 axiom setup doctor --json
+axiom setup doctor --fix
 axiom setup doctor --fleet --scan E:\gh
 ```
 
@@ -891,7 +947,10 @@ Checks: `root`, `bin` (global `axiom` on `PATH`, version vs this CLI), `bin.prof
 uses `steer`/`steerGlobs`/`record` but the global bin is < 2.5.0, or `ask` and < 2.7.0 → fail), `hook.copilot` /
 `hook.claude` / `hook.cursor` / `hook.windsurf` / `hook.codex` / `hook.gemini` / `hook.junie` /
 `hook.cline` / `hook` (an entry running `axiom gate --stdin` or `axiom-hook gate --stdin`, or the
-Claude HTTP hook; `npx` entries do not count; Cursor without `failClosed` → warn), `daemon`
+Claude HTTP hook; `npx` entries do not count; Cursor without `failClosed` → warn), `hook.bin` (a
+gate command the wiring declares FOR THIS PLATFORM cannot be resolved → fail: every tool call
+fails or is allowed unchecked; the Windows-only `powershell` line, which a POSIX install never
+satisfies, is not judged there), `daemon`
 (`~/.axiom/daemon.json` → health check; this root outside its roots or unreachable → warn),
 `hook.log.vscode` (VS Code's Copilot hook log: gate runs that ended `NonBlockingError` did not
 block → warn), `mcp.vscode`, `lock` (free, live holder, or stale), `journal` (interrupted or corrupt
@@ -899,7 +958,18 @@ journals → fail), `chain` (journal hash chain; broken → fail), `profile.<nam
 `.axiom/profiles/*.json`, `gate.profile`, `gitignore` (`.axiom/` covered), `gate.latency` (p95 of
 5 `gate --stdin` runs; above 4000 ms — 80 % of the 5 s hook timeout — → fail). **Exit `0` when no
 check failed (warnings never fail), `2` when any did.** Output (`--json`):
-`{ root, ok, checks: [{ id, status, message, hint? }] }`.
+`{ root, ok, checks: [{ id, status, message, hint?, fixable?, fix? }] }`.
+
+`--fix` runs the remedy the check already names for the checks that are `fixable` — a small,
+closed allow-list, each at most once, in a fixed order: `bin` (global `axiom` missing or a
+different version from this CLI) → `npm install -g @codai/axiom-mcp@<this CLI's version>`, then
+`hook.bin` (a wired gate command cannot be resolved) → the in-process `setup init --force` wiring.
+The exact command is printed BEFORE it runs, the affected check is re-run afterwards, and the
+result lands in `fixes: [{ id, command, result: ran|refused|failed, before, after?, reason? }]`
+(absent without `--fix`, so a read-only run is unchanged). A remedy the environment cannot carry
+out — no `npm` on `PATH` — is **refused** with a reason and a non-zero exit, never silently
+reported as done. Nothing is spawned without `--fix`: `gate`, `stats`, `explain`, a hook
+invocation and a plain `doctor` never fix.
 <!-- /notes -->
 
 ### `axiom setup suggest-profile`
@@ -922,6 +992,9 @@ axiom setup suggest-profile --days 14
 ```
 
 <!-- notes:setup suggest-profile -->
+Reads the decision journal over the window (`--days`, default `7`) and proposes `gate` changes once
+one code has been hit at least `--min` times (default `5`). A **proposal only**: it never writes
+the profile. Review the output, then edit the policy by hand.
 <!-- /notes -->
 
 ### `axiom setup stats`
@@ -1013,6 +1086,71 @@ file. Cutover procedure (parity test + one week of shadow mode):
 [command-rules.md](../guides/command-rules.md).
 <!-- /notes -->
 
+### `axiom setup off`
+
+stop the gate running here: strip the AXIOM hook entries (the policy stays).
+
+```
+axiom setup off [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup off --dry-run
+axiom setup off
+```
+
+<!-- notes:setup off -->
+<!-- /notes -->
+
+### `axiom setup on`
+
+re-wire a repository turned off (idempotent; the same as setup init --upgrade).
+
+```
+axiom setup on [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup on
+```
+
+<!-- notes:setup on -->
+<!-- /notes -->
+
+### `axiom setup remove`
+
+take AXIOM out: hooks, the MCP entry and the policy files (the state stays).
+
+```
+axiom setup remove [--root <dir>] [--dry-run] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--dry-run` | - | print the diff; write nothing |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom setup remove --dry-run
+axiom setup remove
+```
+
+<!-- notes:setup remove -->
+<!-- /notes -->
+
 ## `explain`
 
 why the gate decided what it did: rule, profile, paths, and how to fix it.
@@ -1032,6 +1170,10 @@ axiom explain -3 --json
 ```
 
 <!-- notes:explain -->
+Explain one gate decision: the rule id, the profile layer that decided, the matched path or command,
+and the fix. `<id>` accepts `last`, a negative offset (`-3` means three decisions ago) or a decision
+index. This is the verb to reach for when an agent reports a deny it does not understand; the same
+reason is in the deny document and in the decision journal.
 <!-- /notes -->
 
 ## `report`
@@ -1039,21 +1181,25 @@ axiom explain -3 --json
 self-contained HTML report of gate decisions (no external assets).
 
 ```
-axiom report [--root <dir>] [--days 7] --out <file.html> [--json]
+axiom report [--root <dir>] [--days 7] [--out <file.html>] [--json]
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `--root <dir>` | `.` | repository root |
 | `--days <n>` | `7` | window |
-| `-o, --out <file>` | `required` | HTML file to write |
+| `-o, --out <file>` | `stdout` | HTML file to write (default: axiom-report.html) |
 | `--json` | - | print the full result object instead of the text summary |
 
 ```sh
 axiom report --days 30 --out axiom-report.html
+axiom report --json
 ```
 
 <!-- notes:report -->
+Render a self-contained HTML report of the gate decisions in the window (`--days`, default `7`) to
+`--out <file.html>`: counts by decision and rule, latency, and the recent decisions. No external
+assets, so it opens offline and can be attached to a change request that touched policy.
 <!-- /notes -->
 
 ## `pin`
@@ -1076,6 +1222,9 @@ axiom pin --check
 ```
 
 <!-- notes:pin -->
+Write or check `.axiom/mcp-pins.json` against the MCP server entries in `.vscode/mcp.json`,
+`.cursor/mcp.json` and `.mcp.json`, so a config drifting between machines is detected. `--check`
+compares and exits `1` on drift; without it, the pins are (re)written.
 <!-- /notes -->
 
 ## `acp-proxy`
@@ -1095,6 +1244,9 @@ axiom acp-proxy --root . -- my-agent --acp
 ```
 
 <!-- notes:acp-proxy -->
+Run any ACP client's agent behind AXIOM: the proxy is a stdio ACP server in front of `-- <agent>`,
+and it answers `session/request_permission` with the gate, so a client without a native hook API
+still gets the gate. `--root` is required (no cwd fallback).
 <!-- /notes -->
 
 ## `mcp`
@@ -1273,4 +1425,71 @@ axiom schema Plan
 <!-- notes:schema -->
 Print the JSON Schema (draft 2020-12, generated from the Zod source) for one wire type. Also served
 as `axiom://schema/<Kind>`.
+<!-- /notes -->
+
+## `licenses`
+
+AXIOM's own licence and the third-party notices bundled into the build.
+
+```
+axiom licenses [--root <dir>] [--notices <file>] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--notices <file>` | - | path to a THIRD_PARTY_NOTICES.md (default: next to the running build) |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom licenses
+axiom licenses --json
+```
+
+<!-- notes:licenses -->
+<!-- /notes -->
+
+## `demo`
+
+### `axiom demo incidents`
+
+the real field incidents AXIOM was built from, and the rule that catches each.
+
+```
+axiom demo incidents [--id <ID>] [--list] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--id <ID>` | - | show one incident by id |
+| `--list` | - | list the incident ids only |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom demo incidents
+axiom demo incidents --id OPS-2
+```
+
+<!-- notes:demo incidents -->
+<!-- /notes -->
+
+## `try`
+
+run the wired harness hook against canned calls and print each decision.
+
+```
+axiom try [--root <dir>] [--json]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--root <dir>` | `.` | repository root |
+| `--json` | - | print the full result object instead of the text summary |
+
+```sh
+axiom try
+axiom try --json
+```
+
+<!-- notes:try -->
 <!-- /notes -->

@@ -29,6 +29,8 @@ const PUBLIC_OUT = join(SITE_ROOT, "public");
 /** JSON Schemas are served at the `$id` they carry: `<site>/axiom/schemas/v3/<Kind>.schema.json`. */
 const SCHEMAS_OUT = join(PUBLIC_OUT, "schemas", "v3");
 const ASSETS_OUT = join(SITE_ROOT, "src", "assets");
+/** Site-owned brand kit: dark mark, small mark, corrected OG card. Overlays the repo brand. */
+const SITE_BRAND = join(SITE_ROOT, "src", "assets", "brand");
 
 const SITE_URL = "https://dragoscv.github.io";
 const BASE = "/axiom";
@@ -36,6 +38,8 @@ const REPO_URL = "https://github.com/dragoscv/axiom";
 /** Top-level docs/ directories that are never published (site pages, llms.txt, llms-full.txt). */
 const EXCLUDE_DIRS = new Set(["archive", "research"]);
 const LANDING = "index.mdx"; // hand-written, never touched by this script
+/** Hand-written pages beside the generated content: they must survive a sync (step 1 rm). */
+const KEEP = new Set([LANDING, "404.mdx", "privacy.mdx", "licences.mdx"]);
 /**
  * `docs/spec/**` pages are published at the exact URIs AXIOM writes into statements
  * (`AXIOM_SPEC_BASE` in packages/canon/src/statement.ts), e.g. `/spec/build/plan@v2/` and
@@ -271,7 +275,7 @@ async function main() {
   // 1. reset generated content (keep the hand-written landing page)
   await ensureDir(CONTENT_OUT);
   for (const e of await readdir(CONTENT_OUT)) {
-    if (e === LANDING) continue;
+    if (KEEP.has(e)) continue;
     await rm(join(CONTENT_OUT, e), { recursive: true, force: true });
   }
 
@@ -320,16 +324,30 @@ async function main() {
     return a.rel.localeCompare(b.rel, "en");
   });
 
-  // 4. brand assets → public/brand, logo, favicon, og
+  // 4. brand assets → public/brand (repo brand, overlaid by the site kit), logo, favicon, OG
+  //    card and the app-icon set
   await ensureDir(join(PUBLIC_OUT, "brand"));
   await ensureDir(ASSETS_OUT);
   for (const f of (await readdir(BRAND_SRC)).sort()) {
     await copyFile(join(BRAND_SRC, f), join(PUBLIC_OUT, "brand", f));
   }
+  // Overlay the site-owned brand kit (dark mark, small mark, corrected OG card): the brand
+  // source of truth stays `assets/brand`, the site ships the improved artwork.
+  if (existsSync(SITE_BRAND)) {
+    for (const f of (await readdir(SITE_BRAND)).sort()) {
+      await copyFile(join(SITE_BRAND, f), join(PUBLIC_OUT, "brand", f));
+    }
+  }
+  const siteBrand = (name) => {
+    const local = join(SITE_BRAND, name);
+    return existsSync(local) ? local : join(BRAND_SRC, name);
+  };
   await copyFile(join(BRAND_SRC, "axiom-mark.svg"), join(ASSETS_OUT, "logo.svg"));
-  await copyFile(join(BRAND_SRC, "axiom-mark.svg"), join(PUBLIC_OUT, "favicon.svg"));
-  await copyFile(join(BRAND_SRC, "og-image.svg"), join(PUBLIC_OUT, "og.svg"));
-  await renderOg(join(BRAND_SRC, "og-image.svg"), join(PUBLIC_OUT, "og.png"));
+  // The small mark survives at 16 px where the tick ring of the full mark does not.
+  await copyFile(siteBrand("axiom-mark-small.svg"), join(PUBLIC_OUT, "favicon.svg"));
+  await copyFile(siteBrand("og-image.svg"), join(PUBLIC_OUT, "og.svg"));
+  await renderOg(siteBrand("og-image.svg"), join(PUBLIC_OUT, "og.png"));
+  await emitAppIcons(siteBrand("axiom-mark-small.svg"));
 
   // 5. llms.txt / llms-full.txt
   const summary =
@@ -389,9 +407,42 @@ async function renderOg(svgPath, pngPath) {
   const svg = await readFile(svgPath);
   await ensureDir(dirname(pngPath));
   await sharp(svg, { density: 144 })
-    .resize(1280, 640, { fit: "contain", background: "#090814" })
+    .resize(1280, 640, { fit: "contain", background: "#fbf7ef" })
     .png({ compressionLevel: 9 })
     .toFile(pngPath);
+}
+
+/** Render the Apple touch icon + PWA icon set and the web manifest from the small mark. */
+async function emitAppIcons(svgPath) {
+  const { default: sharp } = await import("sharp");
+  const svg = await readFile(svgPath);
+  const sizes = [
+    ["apple-touch-icon.png", 180],
+    ["icon-192.png", 192],
+    ["icon-512.png", 512],
+  ];
+  for (const [name, size] of sizes) {
+    await sharp(svg, { density: 384 })
+      .resize(size, size, { fit: "contain", background: "#fbf7ef" })
+      .png({ compressionLevel: 9 })
+      .toFile(join(PUBLIC_OUT, name));
+  }
+  const manifest = {
+    name: "AXIOM",
+    short_name: "AXIOM",
+    description: "The transactional write gate for coding agents.",
+    start_url: `${BASE}/`,
+    scope: `${BASE}/`,
+    display: "standalone",
+    background_color: "#fbf7ef",
+    theme_color: "#fbf7ef",
+    icons: [
+      { src: `${BASE}/icon-192.png`, sizes: "192x192", type: "image/png" },
+      { src: `${BASE}/icon-512.png`, sizes: "512x512", type: "image/png" },
+      { src: `${BASE}/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "maskable" },
+    ],
+  };
+  await writeLF(join(PUBLIC_OUT, "site.webmanifest"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 main().catch((err) => {

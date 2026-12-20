@@ -4,9 +4,12 @@ import {
   compareVersions,
   extractJson,
   isUnknownCommand,
+  notSetUpStatus,
   pickServerModule,
   renderDoctor,
   resolveInvocation,
+  statusAccessibleLabel,
+  statusForSetup,
   statusFromDoctor,
 } from "./status.js";
 
@@ -136,5 +139,32 @@ describe("CLI helpers", () => {
     });
     expect(resolveInvocation("/x/cli.js", env)).toEqual({ file: "node", prefix: ["/x/cli.js"] });
     expect(resolveInvocation("nope", env)).toBeUndefined();
+  });
+});
+
+describe("not-set-up state and accessibility", () => {
+  it("notSetUpStatus is neutral: no background, no problems, an ASCII note", () => {
+    const s = notSetUpStatus();
+    expect(s.level).toBe("unknown");
+    expect(s.background).toBeUndefined();
+    expect(s.problems).toEqual([]);
+    expect(s.text).toContain("not set up");
+    expect(s.tooltip).toMatch(/Init/);
+  });
+
+  it("statusForSetup turns a doctor 'fail' into the neutral state when .axiom is absent", () => {
+    const failed = statusFromDoctor(doc([{ id: "hook.vscode", status: "fail" }]));
+    expect(failed.level).toBe("fail");
+    expect(statusForSetup(false, failed).level).toBe("unknown");
+    // ...but keeps the verdict once the folder is set up.
+    expect(statusForSetup(true, failed).level).toBe("fail");
+  });
+
+  it("statusAccessibleLabel names the level and the problem ids", () => {
+    const ok = statusFromDoctor(doc([{ id: "bin", status: "ok" }]));
+    expect(statusAccessibleLabel(ok)).toBe("AXIOM gate: ok");
+    const bad = statusFromDoctor(doc([{ id: "mcp.json", status: "fail" }]));
+    expect(statusAccessibleLabel(bad)).toContain("fail");
+    expect(statusAccessibleLabel(bad)).toContain("mcp.json");
   });
 });

@@ -33,6 +33,13 @@ import pkg from '../../../../../packages/mcp/package.json';
   <Badge text={`v${pkg.version}`} variant="note" /> <a href="https://github.com/dragoscv/axiom/blob/main/CHANGELOG.md">Changelog</a> · No telemetry
 </p>
 
+<noscript>
+  <p class="not-content ax-noscript">
+    JavaScript is off: the theme switch and the search dialog need it, so they are hidden. Every
+    page still reads normally, and each diagram is shown as its own source text.
+  </p>
+</noscript>
+
 AXIOM sits between a coding agent and your repository. Every write and shell command the agent
 attempts is judged **before it runs**, and a change set the agent submits is applied as **one
 transaction** you can undo byte for byte.

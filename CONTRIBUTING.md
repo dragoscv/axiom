@@ -32,7 +32,7 @@ checklist below — fill it in, it is what review looks at first.
 
 ## Guards (`scripts/check-*.mjs`)
 
-18 guards. Each is standalone, node-builtins only, prints `OK    name` / `FAIL  name: reason`,
+19 guards. Each is standalone, node-builtins only, prints `OK    name` / `FAIL  name: reason`,
 exits 0/1 and supports `--json`. `run-guards.mjs [filter…] [--fast] [--strict] [--json]`.
 `--fast` skips build-dependent guards (pre-commit); `--strict` (CI) turns "dist missing → skip"
 into a failure. `packages/_v1` is ignored everywhere. Adding a guard = one new file; the runner
@@ -40,14 +40,20 @@ discovers it.
 
 ## Licensing of contributions and sign-off (DCO)
 
-AXIOM is MIT-licensed, and contributions are accepted under the same license
-(inbound = outbound): by submitting a pull request you agree that your contribution is licensed
-under the [MIT License](LICENSE) of this repository.
+AXIOM is MIT-licensed, and **inbound = outbound**: by submitting a pull request you agree that your
+contribution is licensed under the same [MIT License](LICENSE) as the project, on the same terms,
+with no additional conditions. You keep the copyright to your work; you grant the project the MIT
+rights it needs to ship it. Do not submit code you cannot license this way.
 
 Every commit must carry a `Signed-off-by: Your Name <you@example.com>` trailer (`git commit -s`),
 certifying the [Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote
 the change or otherwise have the right to submit it under the project's license. Use your real
 name; commits without a sign-off cannot be merged.
+
+Third-party code and bundled dependencies follow the [license policy](docs/legal/license-policy.md);
+the notices are derived from each package's bundle graph and verified by `scripts/check-notices.mjs`.
+AXIOM is an independent project and is **not affiliated with, endorsed by, or sponsored by** any AI
+model provider or the Model Context Protocol project; see [brand.md](docs/legal/brand.md).
 
 ## Changesets
 

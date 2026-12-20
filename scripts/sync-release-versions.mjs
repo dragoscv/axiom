@@ -8,7 +8,8 @@
  *   packages/mcp/server.json        version + packages[].version
  *   crates/axiom-hook/Cargo.toml    [package] version
  *   crates/axiom-hook/Cargo.lock    the axiom-hook [[package]] entry
- *   packages/vscode-axm/package.json version (private, not in the changesets group)
+ *   packages/vscode-axm/package.json version (private, NOT in the changesets fixed group — its
+ *                                     "separate entry" is this rewrite; see the assertion below)
  *
  * Usage: node scripts/sync-release-versions.mjs [--check] [--date YYYY-MM-DD]
  *   --check  write nothing; exit 1 listing the files that are out of sync
@@ -31,6 +32,19 @@ if (!/^\d{4}-\d{2}-\d{2}$/.test(today ?? "")) {
 const version = JSON.parse(readFileSync(join(ROOT, "packages/mcp/package.json"), "utf8")).version;
 if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
   console.error(`sync-release-versions: packages/mcp version "${version}" is not SemVer`);
+  process.exit(2);
+}
+
+// S-1429: the VS Code extension (`axiom-axm`) is a PRIVATE package and deliberately outside the
+// changesets fixed group (.changeset/config.json), so `changeset version` never bumps it — its
+// separate version entry is this rewrite. Assert that, so adding it back to the group (which
+// would double-bump it and desync the .vsix from the npm release) fails loudly here instead.
+const changesetConfig = JSON.parse(readFileSync(join(ROOT, ".changeset/config.json"), "utf8"));
+const fixedMembers = new Set((changesetConfig.fixed ?? []).flat());
+if (fixedMembers.has("axiom-axm")) {
+  console.error(
+    "sync-release-versions: axiom-axm is in the changesets fixed group; remove it — the vscode extension is versioned here, not by the group",
+  );
   process.exit(2);
 }
 

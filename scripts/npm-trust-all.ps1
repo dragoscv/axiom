@@ -35,7 +35,12 @@ $ErrorActionPreference = 'Stop'
 # `npm trust github ... --loglevel warn` mis-parses `warn` as a positional (EUSAGE); use the env var.
 $env:npm_config_loglevel = 'warn'
 $root = Split-Path -Parent $PSScriptRoot
-$ignored = @('@codai/axiom-testkit', '@codai/axiom-conformance')
+# Ignored = the `ignore` list in .changeset/config.json — the single source of truth for the
+# private packages Changesets never versions. Read it instead of duplicating the list here.
+# NB: leaving the fixed group (emitters-web, S-1429) does NOT remove a package from publishing,
+# so it stays trusted and is still discovered below; only the `ignore` list is skipped.
+$changeset = Get-Content (Join-Path $root '.changeset/config.json') -Raw | ConvertFrom-Json
+$ignored = @($changeset.ignore)
 
 $who = npm whoami 2>$null
 if (-not $who) { Write-Error 'not logged in to npm — run `npm login` (web) first'; exit 2 }

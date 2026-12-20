@@ -46,6 +46,14 @@ shares one version (a Changesets fixed group); mixing versions is unsupported.
 Compatibility rules (what counts as breaking, JSON Schema `$id`s, Node floor ≥ 22.14):
 [docs/reference/versioning.md](docs/reference/versioning.md).
 
+## Licensing and affiliation
+
+AXIOM is MIT-licensed open source; the third-party licences it bundles are listed by
+`axiom licenses` and governed by the [license policy](docs/legal/license-policy.md). AXIOM is an
+independent project and is **not affiliated with, endorsed by, or sponsored by** any AI model
+provider or the Model Context Protocol project; product names are the trademarks of their owners
+([brand note](docs/legal/brand.md)).
+
 ## Response expectations
 
 - Discussions and issues: usually within a few days; no guarantee.

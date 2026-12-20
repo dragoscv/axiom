@@ -55,6 +55,13 @@ class Axiom < Formula
   homepage "https://dragoscv.github.io/axiom/"
   license "MIT"
 
+  # S-1429: brew livecheck resolves the newest release by following the /releases/latest
+  # REDIRECT (no unauthenticated GitHub API call, no rate limit) and reading the tag it lands on.
+  livecheck do
+    url "https://github.com/dragoscv/axiom/releases/latest"
+    regex(%r{/releases/tag/v?(\\d+(?:\\.\\d+)+)}i)
+  end
+
   on_macos do
     on_arm do
 ${block("darwin-arm64")}

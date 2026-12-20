@@ -39,7 +39,6 @@ const WAIVER = /\/\/\s*message-ok:\s*\S{3,}/;
  */
 const LEGACY_ALLOW = new Map([
   ["packages/apply/src/fsx.test.ts", { skipIf: 1 }],
-  ["packages/apply/src/git.test.ts", { skipIf: 1 }],
   ["packages/checks/src/predicates/cel.test.ts", { message: 1 }],
   ["packages/checks/src/predicates/predicates.test.ts", { message: 2 }],
   ["packages/checks/src/predicates/util.test.ts", { skipIf: 2 }],
@@ -56,7 +55,6 @@ const LEGACY_ALLOW = new Map([
   ["packages/mcp/src/opencode-plugin.test.ts", { message: 5 }],
   ["packages/mcp/src/roots.test.ts", { skipIf: 1 }],
   ["packages/mcp/src/snapshot.test.ts", { skipIf: 1 }],
-  ["packages/plan/src/compile.test.ts", { message: 1 }],
 ]);
 const BLOCK_START =
   /\b(?:it|test)(?:\.(?:only|each\([^)]*\)|concurrent|sequential))?\s*\(\s*(["'`])((?:(?!\1).)*)\1\s*,/g;
@@ -161,6 +159,12 @@ for (const [file, caps] of LEGACY_ALLOW) {
     if (n < cap) notes.push(`${file}: LEGACY_ALLOW ${rule} cap ${cap} > ${n} hits — lower it`);
   }
 }
+
+// A guard that scans nothing is vacuous: "0 tests in 0 files" must fail, not pass. This is the
+// failure mode the guard exists to catch (a walk() that silently matched nothing after a layout
+// change) applied to itself.
+if (files === 0) problems.push("no *.test.ts under packages/*/src — guard would be vacuous");
+if (tests === 0) problems.push("no it()/test() blocks found — guard would be vacuous");
 
 report("vacuous-assertions", problems, {
   notes: [

@@ -1,0 +1,47 @@
+---
+title: Privacy
+description: What this site and the AXIOM tool do with data - and what they do not.
+editUrl: false
+lastUpdated: false
+sidebar:
+  order: 1
+---
+
+This page describes the data handling of the **documentation site** and of the **AXIOM tool**
+itself. It is a plain statement of what the software does, not a marketing summary.
+
+## The documentation site
+
+- **No cookies, no analytics, no tracking scripts.** The site sets no cookie and runs no
+  third-party analytics. There is nothing to consent to and no banner.
+- **No request leaves your browser for the fonts.** The typefaces (Instrument Serif, Inter,
+  JetBrains Mono) are self-hosted from this domain via `@fontsource`; nothing is loaded from
+  Google Fonts, so your IP is never disclosed to a font CDN.
+- **No external embeds.** Diagrams are rendered locally (Mermaid), code highlighting is local
+  (Expressive Code). There is no embedded video, map or widget.
+- **Hosting.** The site is served from GitHub Pages. GitHub, as the host, may record request
+  metadata (including your IP address) under its own privacy statement; that is outside this
+  project's control and is described in the
+  [GitHub Privacy Statement](https://docs.github.com/site-policy/privacy-policies/github-privacy-statement).
+
+## The AXIOM tool
+
+- **No telemetry.** The CLI, the MCP server and the hook send no usage data anywhere. There is
+  no phone-home, no update check that transmits usage, and no account.
+- **The decision journal is local and redacted.** When `record` is on, every judged call is
+  written under `.axiom/` on your machine. Content is redacted before it is stored. Nothing is
+  uploaded.
+- **Attestations are opt-in.** A signed attestation is produced only when you run `axiom sign`,
+  and it is written to the store you name. Uploading it to a public transparency log (Sigstore)
+  is a separate, explicit step you take.
+- **OpenTelemetry is opt-in and you choose the endpoint.** `axiom serve --otel` exports spans to
+  the OTLP endpoint you configure; with no endpoint configured, nothing is exported. See the
+  [OpenTelemetry guide](/axiom/guides/otel/).
+
+## What we ask of you
+
+None of the above creates an account or a profile. If you have a question about data handling,
+open an issue on [GitHub](https://github.com/dragoscv/axiom/issues) or read the project's
+[security policy](https://github.com/dragoscv/axiom/blob/main/SECURITY.md).
+
+See also: [Licences](/axiom/licences/) and the [license policy](/axiom/legal/license-policy/).

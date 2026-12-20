@@ -33,8 +33,7 @@
  * entries (`cli.ts`, `cli-main.ts`) do the writing (`check-no-stdout`).
  */
 import { realpath as realpathCb } from "node:fs";
-import { lstat, mkdir, open, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, open } from "node:fs/promises";
 import * as path from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { resolveContained } from "@codai/axiom-apply";
@@ -48,9 +47,8 @@ import {
   pathDeny,
 } from "@codai/axiom-checks";
 import { type ErrorCode, isAxiomError, relPathIssues } from "@codai/axiom-schema";
-import { z } from "zod";
-import { CommandsConfigSchema, evaluateCommandRules } from "./command-rules.js";
-import { CoordinationSchema, evaluateCoordination } from "./coord.js";
+import { evaluateCommandRules } from "./command-rules.js";
+import { evaluateCoordination } from "./coord.js";
 import { appendDecision, hashArgs, principalSubject } from "./decisions.js";
 import {
   allowStdout,
@@ -65,41 +63,73 @@ import {
   isWriteTool,
   readStdin,
   type StdinRead,
-  TOOL_NAME_KEYS,
   type ToolClass,
 } from "./gate-fast.js";
+import {
+  ASK_FORMATS,
+  allowDocument,
+  GATE_EXIT_ALLOW,
+  GATE_EXIT_DENY,
+  GATE_FORMAT_TABLE,
+  GateDeny,
+  HINT_FORMATS,
+  renderDeny,
+  verdictDeny,
+} from "./gate-format.js";
+import {
+  commandString,
+  extractTargets,
+  firstString,
+  type NormalizedPayload,
+  normalizePayload,
+  PATH_KEYS,
+} from "./gate-payload.js";
+import { type GateProfile, GateProfileError } from "./gate-profile.js";
+import {
+  canonicalizeExisting,
+  discoverRoot,
+  realOrResolved,
+  sameRepoWorktreeRoot,
+} from "./gate-roots.js";
 import type { RuleVerdict } from "./gate-verdict.js";
-import { evaluateGit, type GitRules, GitRulesSchema } from "./gitfacts.js";
+import { evaluateGit, type GitRules } from "./gitfacts.js";
+import { resolvePolicy } from "./policy.js";
 import { postMain } from "./post-write.js";
-import { loadAxiomConfig } from "./profile-v3.js";
+import {
+  isSelfHardCode,
+  SELF_ASK_CODE,
+  SELF_ASK_GLOBS,
+  SELF_PROTECT_CODE,
+  SELF_PROTECT_GLOBS,
+  SELF_TREE_DELETE_CODE,
+  selfProtectHomeTier,
+} from "./self-protect.js";
 import {
   checkSessionWrite,
   checkStaleScript,
   recordDeniedCreate,
   recordSessionRead,
   recordSessionWrite,
-  SessionsConfigSchema,
   type SessionTarget,
 } from "./session-guard.js";
-import {
-  expandNested,
-  findTrailingOverride,
-  normalizeGit,
-  programName,
-  shellWords,
-  splitSegments,
-  stripTrailingOverride,
-} from "./shell-lex.js";
-import { captureOutsideUndo, captureUndo } from "./undo.js";
+import { findTrailingOverride } from "./shell-lex.js";
+import { extractShellWriteTargets, type GateTarget } from "./shell-targets.js";
+import { captureOutsideUndo, captureTreeUndo, captureUndo } from "./undo.js";
 
+export * from "./gate-format.js";
+export * from "./gate-payload.js";
+export * from "./gate-profile.js";
+export * from "./gate-roots.js";
 export {
   allowStdout,
   classifyTool,
+  extractShellWriteTargets,
   formatFromArgv,
   GATE_FORMATS,
   GATE_STDIN_MAX_BYTES,
   GATE_STDIN_TIMEOUT_MS,
   type GateFormat,
+  type GateTarget,
   isShellTool,
   isWriteTool,
   readStdin,
@@ -110,752 +140,18 @@ export {
 const realpathNative: (p: string) => Promise<string> = promisify(realpathCb.native);
 const IS_WIN32 = process.platform === "win32";
 
-export const GATE_EXIT_ALLOW = 0;
-/** Hard-deny exit: usage errors, and every deny under `--deny-exit 2`. */
-export const GATE_EXIT_DENY = 2;
-/** Default exit for a deny (D-35): the JSON document on stdout carries the decision. */
-export const GATE_DENY_EXIT_DEFAULT = 0;
-
-// ---------------------------------------------------------------- profile --
-
-export const GateProfileSchema = z
-  .object({
-    /**
-     * Profile format major (3.0, D-42). Absent = written for 2.x. A profile declaring a major
-     * newer than this binary is refused (`ERR_PROFILE_VERSION`) instead of half-understood.
-     */
-    version: z.int().positive().optional(),
-    /** picomatch globs (dot: true) — any match denies. */
-    deny: z.array(z.string().min(1)).default([]),
-    /**
-     * picomatch globs (dot: true), same semantics as `deny`, but a match hands the decision to
-     * the human (`path.ask` → `permissionDecision: "ask"` on auto/claude/copilot/vscode; a plain
-     * deny on formats without an ask prompt — fail-closed). Applies to write tools and to shell
-     * operands alike. Every deny wins: `deny`, `allow`, content checks (`noSecrets`, `maxBytes`),
-     * `steer: "require"` and session rules are judged first.
-     */
-    ask: z.array(z.string().min(1)).default([]),
-    /** When present, every target must match at least one glob. */
-    allow: z.array(z.string().min(1)).optional(),
-    /** Run `content.noSecrets` on the new content when the payload carries it. */
-    noSecrets: z.boolean().default(true),
-    /** Also scan for PII (`cnp`, `email`, `phoneRo`, `card`) — `content.noSecrets { pii }`. */
-    pii: z.boolean().default(false),
-    /**
-     * Globs where the PII-class `content.noSecrets` findings (email, phone, CNP, card,
-     * credentialAssignment) are ignored — test fixtures and scratch dirs (3.0, S-1313).
-     * Real keys (privateKey, awsKey, tokens) are still reported everywhere.
-     */
-    noSecretsExclude: z.array(z.string().min(1)).optional(),
-    /** Run `content.maxBytes` on the new content when the payload carries it. */
-    maxBytes: z.int().positive().optional(),
-    /**
-     * Steer agents towards `axiom_write` (Phase 8): `hint` adds a once-per-session context hint
-     * to allowed writes; `require` also denies direct writes matching `steerGlobs`.
-     */
-    steer: z.enum(["off", "hint", "require"]).default("off"),
-    /** picomatch globs (dot: true) a direct write must not touch under `steer: "require"`. */
-    steerGlobs: z.array(z.string().min(1)).default([]),
-    /** Append every judged write/shell decision to `.axiom/decisions.jsonl`. */
-    record: z.boolean().default(false),
-    /** Command rules for shell tools (S-1208): own `deny` list + optional built-in `house` pack. */
-    commands: CommandsConfigSchema.optional(),
-    /** Cross-session overwrite / blind overwrite / stale-script rules (S-1209, S-1215). */
-    sessions: SessionsConfigSchema.optional(),
-    /** Capture the pre-image of every allowed write into CAS for `axiom undo --session` (S-1210). */
-    undo: z.boolean().default(false),
-    /** File-protocol coordination: marks, leases, queue-required commands (S-1212). */
-    coordination: CoordinationSchema.optional(),
-    /** Git-state rules read from `.git` without spawning git (S-1213). */
-    git: GitRulesSchema.optional(),
-    /**
-     * Shadow mode (S-1216): never deny; record what the gate WOULD have decided (and the shell
-     * command text) into `.axiom/decisions.jsonl` for a parity replay before a cutover.
-     */
-    shadow: z.boolean().default(false),
-    /**
-     * `warn` (2.7): a deny becomes an allow carrying the reason as a warning to the agent (and a
-     * journal line with `relaxed: "warn"`). Codes in `hard` keep denying; profile `ask` globs
-     * keep asking. Default `enforce`.
-     */
-    mode: z.enum(["enforce", "warn"]).default("enforce"),
-    /** Codes that always deny, in every mode, and cannot be overridden: exact or `prefix.*`. */
-    hard: z.array(z.string().min(1)).default([]),
-    /**
-     * Let the agent pass a non-hard deny by stating why: `axiom-override: <reason>` (≥ 8 chars)
-     * in the tool's explanation / goal / description / reason / command text. Journaled as
-     * `relaxed: "override"` with the reason. Default off.
-     */
-    override: z.boolean().default(false),
-    /**
-     * Targets outside the root (and outside every worktree of the same repository): `deny`
-     * (ERR_CONTAINMENT, default), `warn` (allow + warning), `allow` (allow; a warning only for
-     * operating-system directories).
-     */
-    outside: z.enum(["deny", "warn", "allow"]).default("deny"),
-  })
-  // Unknown keys are ignored with a warning (3.0, D-42): a newer profile read by an older bin
-  // must neither deny every write nor (with --fail-open) switch the gate off.
-  .strip();
-
-/** Highest profile `version` this binary understands. */
-export const GATE_PROFILE_VERSION = 3;
-
-/** A gate profile that cannot be used: never covered by `--fail-open` (S-1307). */
-export class GateProfileError extends Error {
-  readonly code: "ERR_INVALID_PROFILE" | "ERR_PROFILE_VERSION";
-  constructor(code: "ERR_INVALID_PROFILE" | "ERR_PROFILE_VERSION", message: string) {
-    super(message);
-    this.name = "GateProfileError";
-    this.code = code;
-  }
-}
-
-const GATE_PROFILE_KEYS: ReadonlySet<string> = new Set(Object.keys(GateProfileSchema.shape));
-
-/** Top-level keys of a raw profile this binary does not know (reported, then ignored). */
-export function unknownGateProfileKeys(raw: unknown): string[] {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return [];
-  return Object.keys(raw).filter((k) => !GATE_PROFILE_KEYS.has(k) && k !== "$schema");
-}
-
-export type GateProfile = z.infer<typeof GateProfileSchema>;
-export type GateProfileInput = z.input<typeof GateProfileSchema>;
-
-export const DEFAULT_GATE_PROFILE: GateProfile = {
-  deny: [
-    ".git/**",
-    ".axiom/**",
-    "**/*.lock",
-    "pnpm-lock.yaml",
-    ".env",
-    ".env.*",
-    "**/node_modules/**",
-  ],
-  ask: [],
-  noSecrets: true,
-  pii: false,
-  // Phase 8 decision: the builtin profile hints; an explicit profile file defaults to "off".
-  steer: "hint",
-  steerGlobs: [],
-  record: false,
-  undo: false,
-  shadow: false,
-  mode: "enforce",
-  hard: [],
-  override: false,
-  outside: "deny",
-};
-
-/** `--profile`, then `<root>/.axiom/gate-profile.json`, then `~/.axiom/gate-profile.json`, then default. */
-export async function loadGateProfile(opts: {
-  root: string;
-  profilePath?: string;
-  home?: string;
-}): Promise<{ profile: GateProfile; source: string; unknownKeys?: string[] }> {
-  const candidates: string[] = [];
-  if (opts.profilePath !== undefined) candidates.push(path.resolve(opts.profilePath));
-  candidates.push(path.join(opts.root, ".axiom", "gate-profile.json"));
-  candidates.push(path.join(opts.home ?? homedir(), ".axiom", "gate-profile.json"));
-  for (const file of candidates) {
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (err) {
-      if (errno(err) === "ENOENT" || errno(err) === "ENOTDIR") {
-        // An explicit --profile that does not exist is a configuration error, not a fallback.
-        if (file === candidates[0] && opts.profilePath !== undefined)
-          throw new GateProfileError("ERR_INVALID_PROFILE", `gate profile not found: ${file}`);
-        continue;
-      }
-      throw err;
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch (err) {
-      throw new GateProfileError(
-        "ERR_INVALID_PROFILE",
-        `${file}: not valid JSON (${err instanceof Error ? err.message : String(err)}) — fix it or run 'axiom init --force'`,
-      );
-    }
-    const declared =
-      raw !== null && typeof raw === "object" ? (raw as { version?: unknown }).version : undefined;
-    if (typeof declared === "number" && declared > GATE_PROFILE_VERSION) {
-      throw new GateProfileError(
-        "ERR_PROFILE_VERSION",
-        `${file}: profile version ${declared} is newer than this axiom (understands ≤ ${GATE_PROFILE_VERSION}); upgrade the axiom bin`,
-      );
-    }
-    const parsed = GateProfileSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new GateProfileError(
-        "ERR_INVALID_PROFILE",
-        `invalid gate profile ${file}: ${parsed.error.issues
-          .slice(0, 5)
-          .map((i) => `${i.path.join(".")}: ${i.message}`)
-          .join("; ")}`,
-      );
-    }
-    const unknownKeys = unknownGateProfileKeys(raw);
-    return {
-      profile: parsed.data,
-      source: file,
-      ...(unknownKeys.length === 0 ? {} : { unknownKeys }),
-    };
-  }
-  return { profile: DEFAULT_GATE_PROFILE, source: "builtin" };
-}
-
-function errno(err: unknown): string | undefined {
-  if (typeof err === "object" && err !== null && "code" in err) {
-    const c = (err as { code?: unknown }).code;
-    return typeof c === "string" ? c : undefined;
-  }
-  return undefined;
-}
-
-// ---------------------------------------------------------------- payload --
-
-export interface NormalizedPayload {
-  toolName: string;
-  cwd: string | undefined;
-  input: Record<string, unknown>;
-  /** Agent session id when the harness sends one (hint once-per-session, decision journal). */
-  sessionId?: string;
-  /** Harness recognised from the payload shape alone (`cursor`, `windsurf`, `cline`). */
-  harness?: string;
-}
-
-function asRecord(v: unknown): Record<string, unknown> | undefined {
-  return typeof v === "object" && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : undefined;
-}
-
-function firstString(obj: Record<string, unknown>, keys: readonly string[]): string | undefined {
-  for (const k of keys) {
-    const v = obj[k];
-    if (typeof v === "string" && v.length > 0) return v;
-  }
-  return undefined;
-}
-
-const SESSION_KEYS = [
-  "session_id",
-  "sessionId",
-  "conversation_id",
-  "trajectory_id",
-  "taskId",
-  "generation_id",
-] as const;
-const CWD_KEYS = ["cwd", "workingDirectory", "working_directory"] as const;
-
-/** An object, or a JSON string that parses to one. */
-function parseRecord(v: unknown): Record<string, unknown> | undefined {
-  if (typeof v !== "string") return asRecord(v);
-  try {
-    return asRecord(JSON.parse(v));
-  } catch {
-    return undefined;
-  }
-}
-
-function firstArrayString(v: unknown): string | undefined {
-  if (!Array.isArray(v)) return undefined;
-  const f: unknown = v[0];
-  return typeof f === "string" && f.length > 0 ? f : undefined;
-}
-
-function withMeta(
-  p: NormalizedPayload,
-  obj: Record<string, unknown>,
-  harness: string | undefined,
-): NormalizedPayload {
-  const sessionId = firstString(obj, SESSION_KEYS);
-  return {
-    ...p,
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(harness === undefined ? {} : { harness }),
-  };
-}
-
-/** Cline: every parameter value may arrive JSON-stringified; keep the raw string otherwise. */
-function clineParams(params: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(params)) {
-    if (typeof v !== "string") {
-      out[k] = v;
-      continue;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(v);
-    } catch {
-      out[k] = v;
-      continue;
-    }
-    out[k] =
-      typeof parsed === "string" || (typeof parsed === "object" && parsed !== null) ? parsed : v;
-  }
-  return out;
-}
-
 /**
- * Payload shapes without a top-level tool name: Windsurf/Devin Cascade
- * (`{agent_action_name, tool_info}`), Cline (`{hookName, preToolUse:{toolName, parameters}}`)
- * and Cursor `beforeShellExecution` (`{command, cwd}`).
+ * A policy source as the journal should name it (4.0, S-1414): root-relative when it lies inside
+ * the root, otherwise unchanged. A journal that names `E:\gh\...` is not portable and leaks the
+ * machine layout into anything the journal is exported to.
  */
-function normalizeNamelessPayload(obj: Record<string, unknown>): NormalizedPayload | undefined {
-  const action = obj.agent_action_name;
-  if (typeof action === "string" && action.length > 0) {
-    const info = asRecord(obj.tool_info) ?? {};
-    const cwd = firstString(info, CWD_KEYS);
-    let toolName = action;
-    let input: Record<string, unknown> = info;
-    if (action === "pre_write_code") toolName = "write_code";
-    else if (action === "pre_read_code") toolName = "read_code";
-    else if (action === "pre_run_command") {
-      toolName = "run_command";
-      const command = firstString(info, ["command_line", "commandLine", "command"]);
-      input = command === undefined ? {} : { command };
-    } else if (action === "pre_mcp_tool_use") {
-      toolName = firstString(info, ["mcp_tool_name"]) ?? action;
-      input = parseRecord(info.mcp_tool_arguments) ?? {};
-    }
-    return withMeta({ toolName, cwd, input }, obj, "windsurf");
+function relProfile(source: string, root: string): string {
+  if (source === "builtin" || source.startsWith("axiom:") || source.startsWith("npm:")) {
+    return source;
   }
-  const cline = asRecord(obj.preToolUse);
-  if (cline !== undefined) {
-    const toolName = firstString(cline, ["toolName", "tool_name", "tool"]);
-    if (toolName === undefined) return undefined;
-    const input = clineParams(asRecord(cline.parameters) ?? {});
-    const cwd = firstArrayString(obj.workspaceRoots) ?? firstString(obj, CWD_KEYS);
-    return withMeta({ toolName, cwd, input }, obj, "cline");
-  }
-  if (obj.hook_event_name === "beforeShellExecution" && typeof obj.command === "string") {
-    const cwd = firstString(obj, CWD_KEYS) ?? firstArrayString(obj.workspace_roots);
-    return withMeta({ toolName: "Shell", cwd, input: { command: obj.command } }, obj, "cursor");
-  }
-  return undefined;
-}
-
-/**
- * Accept Claude Code / Codex / Junie / Gemini CLI (`{session_id, tool_name, tool_input, cwd}`),
- * Copilot CLI camelCase (`{sessionId, toolName, toolArgs, cwd}` — `toolArgs` arrives as a JSON
- * *string*), the VS Code shape (`tool_input` object), Cursor (`workspace_roots` cwd fallback),
- * Windsurf, Cline and Cursor shell payloads. Returns undefined when no tool name is present.
- */
-export function normalizePayload(raw: unknown): NormalizedPayload | undefined {
-  const obj = asRecord(raw);
-  if (obj === undefined) return undefined;
-  // The top-level tool name wins (same keys as the fast path, so `fastAllow` stays exact).
-  const toolName = firstString(obj, TOOL_NAME_KEYS);
-  if (toolName === undefined) return normalizeNamelessPayload(obj);
-  let input: Record<string, unknown> = {};
-  for (const k of ["tool_input", "toolInput", "toolArgs", "tool_args", "args", "input"]) {
-    const v = obj[k];
-    if (v === undefined || v === null) continue;
-    if (typeof v === "string") {
-      try {
-        const parsed = asRecord(JSON.parse(v));
-        if (parsed !== undefined) {
-          input = parsed;
-          break;
-        }
-      } catch {
-        // a bare string argument (e.g. a shell command) carries no write target
-      }
-      continue;
-    }
-    const rec = asRecord(v);
-    if (rec !== undefined) {
-      input = rec;
-      break;
-    }
-  }
-  const cwd = firstString(obj, CWD_KEYS) ?? firstArrayString(obj.workspace_roots);
-  const cursor = obj.hook_event_name === "preToolUse" || Array.isArray(obj.workspace_roots);
-  return withMeta({ toolName, cwd, input }, obj, cursor ? "cursor" : undefined);
-}
-
-// ---------------------------------------------------------------- targets --
-
-export interface GateTarget {
-  /** Path as the agent supplied it (absolute or relative to cwd). */
-  rawPath: string;
-  /** New content when the payload carries it (full file, replacement string or `+` lines). */
-  content: string | undefined;
-  op: "write" | "delete";
-}
-
-const PATH_KEYS = [
-  "file_path",
-  "filePath",
-  "path",
-  "notebook_path",
-  "notebookPath",
-  "target_file",
-  "targetFile",
-  "file",
-  "uri",
-  "newPath",
-  "new_path",
-  "destination",
-  "target",
-  "dirPath",
-  "dir_path",
-] as const;
-const CONTENT_KEYS = [
-  "content",
-  "new_string",
-  "newString",
-  "new_str",
-  "newStr",
-  "code",
-  "newCode",
-  "new_source",
-  "newSource",
-  "file_text",
-  "fileText",
-  "text",
-  // Cline replace_in_file: SEARCH/REPLACE blocks — scanned as content.
-  "diff",
-] as const;
-
-/** Tools that write files, matched case-insensitively by substring. */
-const SHELL_COMMAND_KEYS = ["command", "cmd", "script", "commandLine", "command_line"] as const;
-
-/** Shell command as a string; Codex sends `command` as an argv array (joined with spaces). */
-function commandString(input: Record<string, unknown>): string | undefined {
-  const s = firstString(input, SHELL_COMMAND_KEYS);
-  if (s !== undefined) return s;
-  // VS Code `create_and_run_task`: `{ task: { command, args } }`.
-  const task = asRecord(input.task);
-  if (task !== undefined && typeof task.command === "string") {
-    const args = Array.isArray(task.args) ? task.args.filter((a) => typeof a === "string") : [];
-    return [task.command, ...args].join(" ");
-  }
-  for (const k of SHELL_COMMAND_KEYS) {
-    const v = input[k];
-    if (Array.isArray(v) && v.length > 0 && v.every((w) => typeof w === "string")) {
-      const joined = v.join(" ");
-      if (joined.trim().length > 0) return joined;
-    }
-  }
-  return undefined;
-}
-
-// ------------------------------------------------------------ shell scan --
-
-/**
- * Write primitives a shell command may contain. Each rule names the operand positions that
- * are *paths being written*. This is a documented heuristic (D-18), not a shell parser: it
- * catches the common agent idioms (`echo x > .env`, `rm -rf .git`, `sed -i … file`,
- * `git checkout -- file`) and is bypassable by construction; the full Plan→apply path is the
- * guarantee, the gate is the seatbelt.
- */
-const REDIRECT_RE = /(?:^|[\s;&|])(?:\d?>{1,2}|&>)\s*("([^"]+)"|'([^']+)'|([^\s;&|<>]+))/g;
-const WRITE_CMDS: Record<string, { skipFlags: boolean; operands: "all" | "last" | "afterI" }> = {
-  tee: { skipFlags: true, operands: "all" },
-  rm: { skipFlags: true, operands: "all" },
-  rmdir: { skipFlags: true, operands: "all" },
-  mv: { skipFlags: true, operands: "last" },
-  cp: { skipFlags: true, operands: "last" },
-  touch: { skipFlags: true, operands: "all" },
-  truncate: { skipFlags: true, operands: "all" },
-  mkdir: { skipFlags: true, operands: "all" },
-  ln: { skipFlags: true, operands: "last" },
-  chmod: { skipFlags: true, operands: "all" },
-  unlink: { skipFlags: true, operands: "all" },
-  install: { skipFlags: true, operands: "last" },
-  dd: { skipFlags: false, operands: "all" },
-  sed: { skipFlags: true, operands: "afterI" },
-  "remove-item": { skipFlags: true, operands: "all" },
-  ri: { skipFlags: true, operands: "all" },
-  rd: { skipFlags: true, operands: "all" },
-  "set-content": { skipFlags: true, operands: "all" },
-  sc: { skipFlags: true, operands: "all" },
-  "add-content": { skipFlags: true, operands: "all" },
-  ac: { skipFlags: true, operands: "all" },
-  "out-file": { skipFlags: true, operands: "all" },
-  "move-item": { skipFlags: true, operands: "all" },
-  mi: { skipFlags: true, operands: "all" },
-  "copy-item": { skipFlags: true, operands: "all" },
-  ci: { skipFlags: true, operands: "all" },
-  cpi: { skipFlags: true, operands: "all" },
-  "new-item": { skipFlags: true, operands: "all" },
-  ni: { skipFlags: true, operands: "all" },
-  del: { skipFlags: true, operands: "all" },
-  erase: { skipFlags: true, operands: "all" },
-  move: { skipFlags: true, operands: "all" },
-  copy: { skipFlags: true, operands: "all" },
-};
-const GIT_WRITE_SUBCMDS = new Set(["checkout", "reset", "clean", "restore", "rm", "mv", "stash"]);
-/** PowerShell aliases that map to a delete. */
-const DELETE_CMDS = new Set(["rm", "rmdir", "unlink", "del", "erase", "remove-item", "ri", "rd"]);
-
-function looksLikePath(word: string): boolean {
-  if (word === "" || word === "-" || word === "--") return false;
-  if (word.startsWith("-") && !word.startsWith("./") && !word.startsWith("../")) return false;
-  if (/^\$\(|^`|^\$[A-Za-z_{]/.test(word)) return false; // substitutions: unknown target
-  return true;
-}
-
-/**
- * Paths a shell command would write/delete, as written. Empty when the command has no
- * recognised write primitive. Substitutions (`$(…)`, `$VAR`) are opaque and not returned.
- */
-export function extractShellWriteTargets(command: string): GateTarget[] {
-  const out: GateTarget[] = [];
-  const seen = new Set<string>();
-  const push = (rawPath: string, op: "write" | "delete") => {
-    if (!looksLikePath(rawPath) || seen.has(rawPath)) return;
-    seen.add(rawPath);
-    out.push({ rawPath, op, content: undefined });
-  };
-  // Every segment (split on ; & | && || and newlines, heredoc bodies dropped) plus the
-  // commands nested in `cmd /c`, `bash -c`, `pwsh -Command`, `-EncodedCommand`, `iex '…'`.
-  const segments = splitSegments(stripTrailingOverride(command)).flatMap((s) => expandNested(s));
-  for (const seg of segments) {
-    for (let m = REDIRECT_RE.exec(seg); m !== null; m = REDIRECT_RE.exec(seg)) {
-      const target = m[2] ?? m[3] ?? m[4] ?? "";
-      if (target !== "" && !/^&\d$/.test(target) && !/^\/dev\//.test(target)) push(target, "write");
-    }
-    REDIRECT_RE.lastIndex = 0;
-    const words = shellWords(seg);
-    // skip env assignments and sudo/exec prefixes
-    let i = 0;
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] ?? "")) i++;
-    while (
-      i < words.length &&
-      ["sudo", "exec", "command", "nohup", "time"].includes(words[i] ?? "")
-    )
-      i++;
-    const cmd = programName(words.slice(i));
-    const rest = words.slice(i + 1);
-    if (cmd === "git") {
-      // Global options (`-C <dir>`, `-c k=v`, `--git-dir=…`) come before the subcommand.
-      const g = normalizeGit(words.slice(i));
-      const sub = g?.sub;
-      if (sub !== undefined && GIT_WRITE_SUBCMDS.has(sub)) {
-        const afterSub = g?.args ?? [];
-        const dd = afterSub.indexOf("--");
-        const operands =
-          dd === -1 ? afterSub.filter((w) => !w.startsWith("-")) : afterSub.slice(dd + 1);
-        if (sub === "clean" || (sub === "reset" && afterSub.includes("--hard"))) {
-          push(".", "delete");
-          continue;
-        }
-        for (const p of operands) push(p, sub === "rm" ? "delete" : "write");
-      }
-      continue;
-    }
-    if (cmd === "find") {
-      if (rest.includes("-delete")) {
-        const start = rest.find((w) => !w.startsWith("-"));
-        push(start ?? ".", "delete");
-      }
-      continue;
-    }
-    const rule = WRITE_CMDS[cmd];
-    if (rule === undefined) continue;
-    if (cmd === "sed") {
-      if (
-        !rest.some(
-          (w) => /^-[a-zA-Z]*i/.test(w) || w === "--in-place" || w.startsWith("--in-place="),
-        )
-      )
-        continue;
-      const hasScriptFlag = rest.some(
-        (w) => /^-[a-zA-Z]*[ef]/.test(w) || /^--(expression|file)/.test(w),
-      );
-      const nonFlags: string[] = [];
-      for (let k = 0; k < rest.length; k++) {
-        const w = rest[k] ?? "";
-        if (w.startsWith("-")) {
-          // `-e SCRIPT` / `-f FILE` take a value
-          if (/^-[a-zA-Z]*[ef]$/.test(w) || w === "--expression" || w === "--file") k++;
-          continue;
-        }
-        nonFlags.push(w);
-      }
-      // Without -e/-f the first operand is the script; everything after it is a file.
-      const files = hasScriptFlag ? nonFlags : nonFlags.slice(1);
-      for (const w of files) push(w, "write");
-      continue;
-    }
-    if (cmd === "dd") {
-      for (const w of rest) if (w.startsWith("of=")) push(w.slice(3), "write");
-      continue;
-    }
-    let operands: string[];
-    if (cmd.includes("-") || /^(ri|rd|sc|ac|mi|ci|cpi|ni)$/.test(cmd)) {
-      // PowerShell cmdlet: named parameters. Path-bearing ones name the target; every other
-      // `-Name value` pair is skipped so `-Value "x"` is not mistaken for a file.
-      operands = [];
-      const PATH_PARAMS = ["path", "literalpath", "filepath", "destination", "newname", "target"];
-      const VALUE_PARAMS = new Set([
-        ...PATH_PARAMS,
-        "value",
-        "encoding",
-        "filter",
-        "include",
-        "exclude",
-        "itemtype",
-        "name",
-      ]);
-      for (let k = 0; k < rest.length; k++) {
-        const w = rest[k] ?? "";
-        if (w.startsWith("-")) {
-          // `-Path:value` binds the value in the same token.
-          const colon = w.indexOf(":");
-          if (colon > 1) {
-            const pname = w.slice(1, colon).toLowerCase();
-            if (PATH_PARAMS.includes(pname)) operands.push(w.slice(colon + 1));
-            continue;
-          }
-          const name = w.slice(1).toLowerCase();
-          const val = rest[k + 1];
-          if (PATH_PARAMS.includes(name) && val !== undefined) operands.push(val);
-          // Only parameters known to take a value consume the next token; `-Recurse`,
-          // `-Force`, `-WhatIf` are switches and the token after them is positional.
-          if (VALUE_PARAMS.has(name) && val !== undefined && !val.startsWith("-")) k++;
-          continue;
-        }
-        operands.push(w);
-      }
-    } else {
-      operands = rule.skipFlags ? rest.filter((w) => !w.startsWith("-") || w === "-") : rest;
-    }
-    const op: "write" | "delete" = DELETE_CMDS.has(cmd) ? "delete" : "write";
-    if (rule.operands === "last") {
-      const last = operands[operands.length - 1];
-      if (last !== undefined) push(last, op);
-    } else {
-      for (const w of operands) push(w, op);
-    }
-  }
-  return out;
-}
-
-const PATCH_HEADER = /^\*\*\* (Update|Add|Delete) File: (.+?)\s*$/;
-const PATCH_MOVE = /^\*\*\* Move to: (.+?)\s*$/;
-
-/** `apply_patch` V4A format: `*** Update|Add|Delete File: <path>` headers, `+` lines are new content. */
-export function parseApplyPatch(patch: string): GateTarget[] {
-  const out: GateTarget[] = [];
-  let cur: { rawPath: string; op: "write" | "delete"; lines: string[] } | undefined;
-  const flush = () => {
-    if (cur === undefined) return;
-    out.push({
-      rawPath: cur.rawPath,
-      op: cur.op,
-      content: cur.op === "delete" ? undefined : cur.lines.join("\n"),
-    });
-    cur = undefined;
-  };
-  for (const line of patch.split(/\r?\n/)) {
-    const h = PATCH_HEADER.exec(line);
-    if (h !== null) {
-      flush();
-      cur = {
-        rawPath: h[2] ?? "",
-        op: h[1] === "Delete" ? "delete" : "write",
-        lines: [],
-      };
-      continue;
-    }
-    const mv = PATCH_MOVE.exec(line);
-    if (mv !== null) {
-      // The destination is a second write target of the same hunk.
-      out.push({ rawPath: mv[1] ?? "", op: "write", content: undefined });
-      continue;
-    }
-    if (cur !== undefined && line.startsWith("+")) cur.lines.push(line.slice(1));
-  }
-  flush();
-  return out.filter((t) => t.rawPath.length > 0);
-}
-
-function joinContent(parts: (string | undefined)[]): string | undefined {
-  const present = parts.filter((p): p is string => typeof p === "string");
-  return present.length === 0 ? undefined : present.join("\n");
-}
-
-export interface Extracted {
-  cls: ToolClass;
-  targets: GateTarget[];
-  /**
-   * Write-class tool whose target could not be determined (unknown path key, V4A body
-   * missing, …). Gate v2 denies this by default: an unrecognised write is exactly what the
-   * gate exists to stop (D-18).
-   */
-  undetermined: boolean;
-}
-
-/** Extract every write target (+ new content) from a normalised payload. */
-export function extractTargets(p: NormalizedPayload): Extracted {
-  const cls = classifyTool(p.toolName);
-  if (cls === "other") return { cls, targets: [], undetermined: false };
-  if (cls === "shell") {
-    const command = commandString(p.input);
-    // A shell tool without a recognisable command string carries nothing we can judge; it is
-    // not a write tool, so it is allowed (the scan is a heuristic seatbelt, not the gate).
-    if (command === undefined) return { cls, targets: [], undetermined: false };
-    return { cls, targets: extractShellWriteTargets(command), undetermined: false };
-  }
-  const targets = extractWriteTargets(p);
-  return { cls, targets, undetermined: targets.length === 0 };
-}
-
-function extractWriteTargets(p: NormalizedPayload): GateTarget[] {
-  const n = p.toolName.toLowerCase();
-  const input = p.input;
-
-  if (n.includes("apply_patch")) {
-    // Codex: `tool_input.command` is the raw V4A patch, or an argv array whose last element is.
-    let patch = firstString(input, ["input", "patch", "diff", "command"]);
-    if (patch === undefined && Array.isArray(input.command)) {
-      const last: unknown = input.command[input.command.length - 1];
-      if (typeof last === "string") patch = last;
-    }
-    return patch === undefined ? [] : parseApplyPatch(patch);
-  }
-
-  if (n.includes("multi_replace") && Array.isArray(input.replacements)) {
-    const byPath = new Map<string, (string | undefined)[]>();
-    for (const r of input.replacements) {
-      const rec = asRecord(r);
-      if (rec === undefined) continue;
-      const fp = firstString(rec, PATH_KEYS);
-      if (fp === undefined) continue;
-      const list = byPath.get(fp) ?? [];
-      list.push(firstString(rec, CONTENT_KEYS));
-      byPath.set(fp, list);
-    }
-    return [...byPath].map(([rawPath, parts]) => ({
-      rawPath,
-      op: "write",
-      content: joinContent(parts),
-    }));
-  }
-
-  const rawPath = firstString(input, PATH_KEYS);
-  if (rawPath === undefined) return [];
-  if (n.includes("delete")) return [{ rawPath, op: "delete", content: undefined }];
-  let content = firstString(input, CONTENT_KEYS);
-  if (Array.isArray(input.edits)) {
-    // Claude MultiEdit: `{ file_path, edits: [{ old_string, new_string }] }`.
-    content = joinContent([
-      content,
-      ...input.edits.map((e) => {
-        const rec = asRecord(e);
-        return rec === undefined ? undefined : firstString(rec, CONTENT_KEYS);
-      }),
-    ]);
-  }
-  return [{ rawPath, op: "write", content }];
+  const rel = path.relative(root, source);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return source;
+  return rel.split(path.sep).join("/");
 }
 
 // ---------------------------------------------------------------- resolve --
@@ -863,36 +159,6 @@ function extractWriteTargets(p: NormalizedPayload): GateTarget[] {
 export interface ResolvedGateTarget {
   relPath: string;
   target: GateTarget;
-}
-
-export class GateDeny extends Error {
-  readonly code: string;
-  readonly relPath: string | undefined;
-  /** Sanctioned command/step that does the same thing (v2.6 rule verdicts). */
-  readonly fix: string | undefined;
-  /** Let the human decide instead of refusing (formats that support `ask`; deny elsewhere). */
-  readonly ask: boolean;
-  constructor(
-    code: string,
-    message: string,
-    relPath?: string,
-    opts: { fix?: string; ask?: boolean } = {},
-  ) {
-    super(message);
-    this.name = "GateDeny";
-    this.code = code;
-    this.relPath = relPath;
-    this.fix = opts.fix;
-    this.ask = opts.ask === true;
-  }
-}
-
-/** A v2.6 rule verdict (`command.deny`, `coord.frozen`, …) as a gate deny. */
-export function verdictDeny(v: RuleVerdict): GateDeny {
-  return new GateDeny(v.id, v.reason, v.path, {
-    ...(v.fix === undefined ? {} : { fix: v.fix }),
-    ask: v.decision === "ask",
-  });
 }
 
 const PATH_CODES: ReadonlySet<string> = new Set<ErrorCode>([
@@ -948,22 +214,6 @@ export async function resolveGateTarget(
     throw err;
   }
   return { relPath: relPosix, target };
-}
-
-async function canonicalizeExisting(abs: string): Promise<string> {
-  const missing: string[] = [];
-  let cur = abs;
-  for (;;) {
-    try {
-      const real = await realpathNative(cur);
-      return missing.length === 0 ? real : path.join(real, ...missing.reverse());
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return abs;
-      missing.push(path.basename(cur));
-      cur = parent;
-    }
-  }
 }
 
 // ------------------------------------------------------------- predicates --
@@ -1174,6 +424,119 @@ export async function runAskGlobs(
   return askDeny(f.path);
 }
 
+// ------------------------------------------ built-in self-protection (S-1410) --
+
+/** Root-relative HARD set (`dot: true`, case-insensitive on Windows/macOS) — see `self-protect.ts`. */
+const selfHardGlobs: (p: string) => boolean = globMatcher([...SELF_PROTECT_GLOBS], false);
+/** Root-relative ASK set. */
+const selfAskGlobs: (p: string) => boolean = globMatcher([...SELF_ASK_GLOBS], false);
+
+function selfProtectDeny(relPath: string): GateDeny {
+  return new GateDeny(
+    SELF_PROTECT_CODE,
+    `"${relPath}" decides whether AXIOM runs and what it enforces (policy, trust store, hook wiring or pins): only the human changes it, from the CLI`,
+    relPath,
+  );
+}
+
+function selfAskDeny(relPath: string): GateDeny {
+  return new GateDeny(
+    SELF_ASK_CODE,
+    `"${relPath}" is harness configuration AXIOM shares with other tools: confirm before the agent edits it`,
+    relPath,
+    { ask: true },
+  );
+}
+
+/** Absolute path of a root-relative POSIX target. */
+function rootRelativeAbs(root: string, relPath: string): string {
+  return path.join(root, ...relPath.split("/"));
+}
+
+/**
+ * S-1410: the built-in set judged WITHOUT the profile. A profile must not be able to weaken it
+ * (reality check #2: warn mode plus one allowed write rewrote the policy file), and `--profile`
+ * may only tighten. Hard tier → deny; ask tier → the human confirms.
+ */
+export function selfProtectionDenies(
+  targets: readonly ResolvedGateTarget[],
+  root: string,
+  home: string | undefined,
+): { hard: GateDeny[]; ask: GateDeny[] } {
+  const hard: GateDeny[] = [];
+  const ask: GateDeny[] = [];
+  for (const t of targets) {
+    const rel = t.relPath;
+    const abs = rootRelativeAbs(root, rel);
+    const tree = selfTreeDeleteDeny(abs, root, home, t.target.recursive, rel);
+    if (tree !== undefined) {
+      hard.push(tree);
+      continue;
+    }
+    const tier = home === undefined ? undefined : selfProtectHomeTier(abs, home);
+    if (selfHardGlobs(rel) || tier === "hard") hard.push(selfProtectDeny(rel));
+    else if (selfAskGlobs(rel) || tier === "ask") ask.push(selfAskDeny(rel));
+  }
+  return { hard, ask };
+}
+
+/**
+ * S-1410: tier of an ABSOLUTE target that escaped the repository root. `outside: allow|warn` used
+ * to let `~/.axiom/**` through (EN-3/A3-1) — a policy or daemon file planted in the home
+ * directory is still AXIOM's, whatever `outside` says. `undefined` means "not ours".
+ */
+export function selfOutsideDeny(abs: string, home: string | undefined): GateDeny | undefined {
+  if (home === undefined) return undefined;
+  const shown = abs.replace(/\\/g, "/");
+  const tier = selfProtectHomeTier(abs, home);
+  if (tier === "hard") return selfProtectDeny(shown);
+  if (tier === "ask") return selfAskDeny(shown);
+  return undefined;
+}
+
+/** True when `abs` is `dir`, an ancestor of `dir`, or the repository's own `dir/.git`. */
+function isDirOrAncestorOrGit(abs: string, dir: string, win32: boolean): boolean {
+  const strip = (p: string): string => {
+    const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+    return win32 ? s.toLowerCase() : s;
+  };
+  const a = strip(abs);
+  const d = strip(dir);
+  if (a === "" || d === "") return false;
+  if (a === `${d}/.git`) return true;
+  if (a.endsWith("/.git")) return false; // a nested .git belongs to another repository
+  if (a === d) return true;
+  return d.startsWith(`${a}/`); // `abs` is an ancestor of `dir`
+}
+
+/**
+ * S-1410: a RECURSIVE delete that would take the home directory, the repository root (or one of
+ * its ancestors), a filesystem root or the repository's `.git` with it is a hard deny in every
+ * mode (`self.treeDelete`) — no profile, override or `--fail-open` may allow it.
+ */
+export function selfTreeDeleteDeny(
+  abs: string,
+  root: string,
+  home: string | undefined,
+  recursive: boolean | undefined,
+  /** What the verdict names the target by: the root-relative path when there is one. */
+  shown: string = abs.replace(/\\/g, "/"),
+): GateDeny | undefined {
+  if (recursive !== true) return undefined;
+  const p = abs.replace(/\\/g, "/").replace(/\/+$/, "");
+  const isFsRoot = p === "" || /^[A-Za-z]:$/.test(p);
+  const win32 = process.platform === "win32";
+  const hits = [root, home].some(
+    (d) => d !== undefined && d !== "" && isDirOrAncestorOrGit(abs, d, win32),
+  );
+  if (!isFsRoot && !hits) return undefined;
+  return new GateDeny(
+    SELF_TREE_DELETE_CODE,
+    `recursive delete of ${shown === "" ? "a filesystem root" : `"${shown}"`} would take the repository, the home directory or AXIOM's own state with it`,
+    shown,
+  );
+}
+
 /** Deny id of `steer: "require"` (predicate-style, like `path.deny`). */
 export const STEER_REQUIRE_CODE = "steer.requireApply";
 
@@ -1200,8 +563,9 @@ async function noteDeniedCreate(
   resolved: readonly ResolvedGateTarget[],
   targetRoot: string,
   profile: GateProfile,
+  dryRun = false,
 ): Promise<void> {
-  if (cls !== "write" || !isWholeFileTool(toolName)) return;
+  if (dryRun || cls !== "write" || !isWholeFileTool(toolName)) return;
   if (profile.sessions !== undefined && !profile.sessions.staleScript) return;
   for (const r of resolved) await recordDeniedCreate(rootReal, path.join(targetRoot, r.relPath));
 }
@@ -1276,106 +640,6 @@ export async function claimSessionHint(root: string, sessionId: string): Promise
   }
 }
 
-// ---------------------------------------------------------------- formats --
-
-/** Formats that can carry a hint on an allow. */
-const HINT_FORMATS: ReadonlySet<GateFormat> = new Set<GateFormat>([
-  "auto",
-  "claude",
-  "copilot",
-  "vscode",
-  "codex",
-  "junie",
-  "cursor",
-  "cline",
-]);
-
-/** stdout for an ALLOW in `format`, carrying `hint` when given. */
-export function allowDocument(format: GateFormat, hint?: string): string | undefined {
-  if (hint === undefined || !HINT_FORMATS.has(format)) return allowStdout(format);
-  if (format === "cursor") return JSON.stringify({ permission: "allow", agent_message: hint });
-  if (format === "cline") return JSON.stringify({ cancel: false, contextModification: hint });
-  return JSON.stringify({
-    hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: hint },
-  });
-}
-
-/** stdout (undefined = none) and exit code of a DENY in `format`. */
-export function renderDeny(
-  format: GateFormat,
-  d: GateDeny,
-  reason: string,
-  extra: { toolClass?: ToolClass; denyExit?: 0 | 2 },
-): { stdout: string | undefined; exitCode: 0 | 2 } {
-  const exit = (dflt: 0 | 2): 0 | 2 => extra.denyExit ?? dflt;
-  // `ask` hands the decision to the human where the harness has a prompt for it; every other
-  // format gets a plain deny (fail-closed).
-  const decision = d.ask && ASK_FORMATS.has(format) ? "ask" : "deny";
-  switch (format) {
-    case "codex":
-      return {
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: reason,
-          },
-        }),
-        exitCode: exit(0),
-      };
-    case "cursor":
-      return {
-        stdout: JSON.stringify({ permission: "deny", user_message: reason, agent_message: reason }),
-        exitCode: exit(0),
-      };
-    case "windsurf":
-    case "kiro":
-      // Cascade/Devin hooks block only on exit 2, Kiro on any non-zero exit; stdout is not read.
-      return { stdout: undefined, exitCode: exit(GATE_EXIT_DENY) };
-    case "gemini":
-      return { stdout: JSON.stringify({ decision: "deny", reason }), exitCode: exit(0) };
-    case "junie":
-      // Junie pauses and asks the user on `decision: "ask"`.
-      return { stdout: JSON.stringify({ decision, reason }), exitCode: exit(0) };
-    case "claude":
-      // Claude validates the hook document against its schema: only `hookSpecificOutput`
-      // (extra top-level keys can turn a deny into a non-blocking hook error).
-      return {
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: decision,
-            permissionDecisionReason: reason,
-          },
-        }),
-        exitCode: exit(GATE_DENY_EXIT_DEFAULT),
-      };
-    case "cline":
-      return { stdout: JSON.stringify({ cancel: true, errorMessage: reason }), exitCode: exit(0) };
-    default:
-      return {
-        stdout: JSON.stringify(
-          denyDocument(
-            d,
-            reason,
-            extra.toolClass === undefined ? {} : { toolClass: extra.toolClass },
-            decision,
-          ),
-        ),
-        exitCode: exit(GATE_DENY_EXIT_DEFAULT),
-      };
-  }
-}
-
-/** Formats whose PreToolUse contract has `permissionDecision: "ask"` (Claude, VS Code, Copilot). */
-const ASK_FORMATS: ReadonlySet<GateFormat> = new Set<GateFormat>([
-  "auto",
-  "claude",
-  "copilot",
-  "vscode",
-  "junie",
-]);
-
 // ------------------------------------------------------------------- run --
 
 export const GATE_LOG_LEVELS = ["error", "warn", "info", "debug"] as const;
@@ -1387,6 +651,11 @@ export interface GateOptions {
   root?: string;
   /** stdin exceeded the size cap: an agent action, judged fail-closed (unlike an empty stdin). */
   stdinTooLarge?: boolean;
+  /**
+   * 4.0 (A2-17/A3-18): bytes received before the read gave up. A timeout that received NOTHING is
+   * a harness hiccup (allow + warn); a timeout after bytes arrived truncated a write (fail closed).
+   */
+  stdinBytes?: number;
   /** Explicit profile file (overrides the search path). */
   profilePath?: string;
   /** @deprecated Gate v2 is fail-closed by default; kept as a no-op alias for old hook configs. */
@@ -1413,6 +682,12 @@ export interface GateOptions {
   /** Harness output contract (`--format`); default `auto` = combined Claude + Copilot document. */
   format?: GateFormat;
   logLevel?: GateLogLevel;
+  /**
+   * 4.0 contract: judge only. No decision-journal line, no session / undo / hint / stale-script
+   * state is written. Used by `axiom explain '<command or path>'`, `axiom try` and the doctor
+   * probes, so a question about the gate never shows up as an agent action.
+   */
+  dryRun?: boolean;
   /** Test hook for `~/.axiom/gate-profile.json`. */
   home?: string;
   /**
@@ -1439,8 +714,7 @@ async function trackRead(
     const cwdReal = await realOrResolved(path.resolve(rootArg));
     const rootReal =
       opts.noRootDiscovery === true ? cwdReal : await discoverRoot(cwdReal, opts.home);
-    const { profile } = await loadGateProfile({
-      root: rootReal,
+    const { gate: profile } = await resolvePolicy(rootReal, {
       ...(opts.profilePath === undefined ? {} : { profilePath: opts.profilePath }),
       ...(opts.home === undefined ? {} : { home: opts.home }),
     });
@@ -1480,37 +754,6 @@ export interface GateResult {
   root?: string;
 }
 
-/**
- * The single stdout document for a deny. Claude reads `hookSpecificOutput.permissionDecision`;
- * Copilot CLI/VS Code read the flat `permissionDecision`/`permissionDecisionReason` and merge
- * them into their own deny; `axiom` carries the machine-readable verdict (OWASP ACS
- * vocabulary) plus code/path for log consumers. Unknown keys are ignored by both harnesses.
- */
-export function denyDocument(
-  d: GateDeny,
-  reason: string,
-  extra: { toolClass?: ToolClass },
-  decision: "deny" | "ask" = "deny",
-) {
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: decision,
-      permissionDecisionReason: reason,
-    },
-    permissionDecision: decision,
-    permissionDecisionReason: reason,
-    axiom: {
-      verdict: decision,
-      code: d.code,
-      ...(d.relPath === undefined ? {} : { path: d.relPath }),
-      ...(d.fix === undefined ? {} : { fix: d.fix }),
-      ...(extra.toolClass === undefined ? {} : { toolClass: extra.toolClass }),
-      standard: "owasp-acs/0.1",
-    },
-  };
-}
-
 function denyResult(
   d: GateDeny,
   stderr: string[],
@@ -1541,101 +784,6 @@ function denyResult(
   };
 }
 
-const samePath = (a: string, b: string): boolean =>
-  IS_WIN32 ? a.toLowerCase() === b.toLowerCase() : a === b;
-
-async function realOrResolved(p: string): Promise<string> {
-  try {
-    let r = await realpathNative(p);
-    if (IS_WIN32 && r.startsWith("\\\\?\\")) r = r.slice(4);
-    return r;
-  } catch {
-    return path.resolve(p);
-  }
-}
-
-/**
- * The git common dir of the checkout rooted at `dir`, read from disk (no `git` spawn — the
- * hook budget and the no-shell invariant both forbid it). `.git` directory → itself. `.git`
- * file (`gitdir: <common>/worktrees/<name>`) → `<gitdir>/commondir`, and only when the
- * back-link `<gitdir>/gitdir` points at this very `.git` file — a hand-made `.git` file that
- * merely names another repo's worktree does not borrow that repo's identity.
- */
-export async function gitCommonDir(dir: string): Promise<string | undefined> {
-  const dotGit = path.join(dir, ".git");
-  // Open first, verify after: the lstat confirms `.git` itself is a regular file (a symlink is
-  // refused, as before) and is the inode we hold, so nothing can be swapped in between.
-  let text: string;
-  try {
-    const fh = await open(dotGit, "r");
-    try {
-      const held = await fh.stat();
-      const st = await lstat(dotGit);
-      if (held.ino !== st.ino || held.dev !== st.dev) return undefined;
-      if (st.isDirectory()) return realOrResolved(dotGit);
-      if (!st.isFile()) return undefined;
-      text = await fh.readFile("utf8");
-    } finally {
-      await fh.close();
-    }
-  } catch (err) {
-    // Windows refuses to open a directory for reading (EISDIR/EPERM): a plain `.git` directory.
-    const st = await lstat(dotGit).catch(() => undefined);
-    if (st?.isDirectory() === true && (err as { code?: string }).code !== "ENOENT") {
-      return realOrResolved(dotGit);
-    }
-    return undefined;
-  }
-  try {
-    const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
-    if (m?.[1] === undefined) return undefined;
-    const gitdir = path.resolve(dir, m[1]);
-    const back = (await readFile(path.join(gitdir, "gitdir"), "utf8")).trim();
-    const [backReal, selfReal] = await Promise.all([
-      realOrResolved(path.resolve(gitdir, back)),
-      realOrResolved(dotGit),
-    ]);
-    if (!samePath(backReal, selfReal)) return undefined;
-    const common = (await readFile(path.join(gitdir, "commondir"), "utf8")).trim();
-    return realOrResolved(path.resolve(gitdir, common));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * D-35: agents work in sibling worktrees (`E:\gh\.wt\<repo>\task-N`) while the harness cwd is
- * the main clone. A target outside `rootReal` whose nearest `.git` ancestor is a worktree of
- * the SAME repository (equal common dir) is judged against that worktree's root. Anything
- * else — another repo, no git, a forged `.git` file — returns undefined (stays ERR_CONTAINMENT).
- */
-export async function sameRepoWorktreeRoot(
-  rootReal: string,
-  rawPath: string,
-  cwdReal: string,
-): Promise<string | undefined> {
-  const rootCommon = await gitCommonDir(rootReal);
-  if (rootCommon === undefined) return undefined;
-  const supplied = rawPath.replace(/\\/g, "/");
-  const abs = await canonicalizeExisting(
-    path.isAbsolute(supplied) ? path.resolve(supplied) : path.resolve(cwdReal, supplied),
-  );
-  let cur = path.dirname(abs);
-  for (let depth = 0; depth < 64; depth++) {
-    if (samePath(cur, rootReal)) return undefined;
-    const common = await gitCommonDir(cur);
-    if (common !== undefined) {
-      return samePath(common, rootCommon) ? cur : undefined;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return undefined;
-    cur = parent;
-  }
-  return undefined;
-}
-
-const AXIOM_REPO_MARKERS = ["journal", "cas", "applied", "profiles", "trust", "lock", "backup"];
-
 /** Deny id for `git clean` / `git reset --hard` on the whole tree (3.0, P0-6). */
 export const DESTRUCTIVE_TREE_CODE = "git.destructiveTree";
 
@@ -1646,129 +794,6 @@ export function destructiveTreeIsHard(hard: readonly string[]): boolean {
     isHardCode(hard, "house.resetHard") ||
     isHardCode(hard, "house.cleanForce")
   );
-}
-
-async function mtimeMs(file: string): Promise<number | undefined> {
-  try {
-    return (await lstat(file)).mtimeMs;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The gate profile for `root` (3.0, I-2). A linked worktree (agent slot) whose own
- * `.axiom/gate-profile.json` is missing or OLDER than the main clone's inherits the main
- * clone's profile, so a policy change reaches every slot without copying files. `--profile`
- * always wins; a slot with a newer profile of its own keeps it.
- */
-export async function loadGateProfileForRoot(
-  root: string,
-  opts: { profilePath?: string; home?: string } = {},
-): Promise<{ profile: GateProfile; source: string; unknownKeys?: string[] }> {
-  const base = {
-    ...(opts.profilePath === undefined ? {} : { profilePath: opts.profilePath }),
-    ...(opts.home === undefined ? {} : { home: opts.home }),
-  };
-  if (opts.profilePath === undefined) {
-    // 3.0 (D-42): `.axiom/axiom.json` wins over the legacy gate-profile.json.
-    const v3 = await loadAxiomConfigAsGate(root, opts.home);
-    if (v3 !== undefined) return v3;
-    const common = await gitCommonDir(root);
-    if (common !== undefined && path.basename(common).toLowerCase() === ".git") {
-      const mainRoot = path.dirname(common);
-      if (!samePath(mainRoot, root)) {
-        const own = await mtimeMs(path.join(root, ".axiom", "gate-profile.json"));
-        const inherited = await mtimeMs(path.join(mainRoot, ".axiom", "gate-profile.json"));
-        if (inherited !== undefined && (own === undefined || own < inherited)) {
-          return loadGateProfile({ root: mainRoot, ...base });
-        }
-      }
-    }
-  }
-  return loadGateProfile({ root, ...base });
-}
-
-/** The `gate` section of `<root>/.axiom/axiom.json` (extends resolved), or undefined. */
-async function loadAxiomConfigAsGate(
-  root: string,
-  home?: string,
-): Promise<{ profile: GateProfile; source: string; unknownKeys?: string[] } | undefined> {
-  let cfg: Awaited<ReturnType<typeof loadAxiomConfig>>;
-  try {
-    cfg = await loadAxiomConfig(root, home === undefined ? {} : { home });
-  } catch (err) {
-    const code = isAxiomError(err) ? err.code : undefined;
-    throw new GateProfileError(
-      code === "ERR_PROFILE_VERSION" ? "ERR_PROFILE_VERSION" : "ERR_INVALID_PROFILE",
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-  if (cfg === undefined) return undefined;
-  const raw = cfg.gate ?? {};
-  const parsed = GateProfileSchema.safeParse(raw);
-  const source = cfg.sources.at(-1) ?? path.join(root, ".axiom", "axiom.json");
-  if (!parsed.success) {
-    throw new GateProfileError(
-      "ERR_INVALID_PROFILE",
-      `invalid gate section in ${source}: ${parsed.error.issues
-        .slice(0, 5)
-        .map((i) => `${i.path.join(".")}: ${i.message}`)
-        .join("; ")}`,
-    );
-  }
-  const unknownKeys = [...unknownGateProfileKeys(raw), ...cfg.warnings.map((w) => `(${w})`)];
-  return {
-    profile: parsed.data,
-    source,
-    ...(unknownKeys.length === 0 ? {} : { unknownKeys }),
-  };
-}
-
-/**
- * Walk up from `start` to the nearest directory that is a repository root: it holds `.git`
- * (directory, or the file a worktree/submodule uses) or a *repo* `.axiom/` (one with
- * journal/cas/applied/profiles/trust — not `~/.axiom/`, which only holds a gate profile).
- * Never climbs to or above the home directory, and never above `stopAt` when given. A
- * harness that runs the agent in `apps/web` still has `.git/**` and `.env` at the repo root,
- * and the profile lives there too. Returns `start` when nothing is found.
- */
-export async function discoverRoot(start: string, home: string = homedir()): Promise<string> {
-  const homeReal = path.resolve(home);
-  const isHomeOrAbove = (p: string): boolean => {
-    const a = IS_WIN32 ? p.toLowerCase() : p;
-    const h = IS_WIN32 ? homeReal.toLowerCase() : homeReal;
-    return a === h || h.startsWith(a.endsWith(path.sep) ? a : a + path.sep);
-  };
-  let cur = start;
-  for (let depth = 0; depth < 64; depth++) {
-    if (isHomeOrAbove(cur)) break;
-    try {
-      const st = await lstat(path.join(cur, ".git"));
-      if (st.isDirectory() || st.isFile()) return cur;
-    } catch {
-      /* keep walking */
-    }
-    try {
-      const ax = path.join(cur, ".axiom");
-      if ((await lstat(ax)).isDirectory()) {
-        for (const m of AXIOM_REPO_MARKERS) {
-          try {
-            await lstat(path.join(ax, m));
-            return cur;
-          } catch {
-            /* next marker */
-          }
-        }
-      }
-    } catch {
-      /* keep walking */
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return start;
 }
 
 /**
@@ -1827,6 +852,10 @@ export async function runGate(
     return internal(`stdin exceeded ${GATE_STDIN_MAX_BYTES} bytes`);
   }
   if (payloadText === undefined) {
+    // 4.0 (A3-18): a timeout that HAD received bytes is a truncated write, not a hiccup.
+    if ((opts.stdinBytes ?? 0) > 0) {
+      return internal(`stdin timed out after ${opts.stdinBytes} bytes`);
+    }
     log("warn", "no payload on stdin (timeout or empty) — allowing");
     return allow("no payload on stdin");
   }
@@ -1838,6 +867,22 @@ export async function runGate(
     return internal(`payload is not JSON (${payloadText.length} bytes)`);
   }
   const payload = normalizePayload(raw);
+  // 4.0 (A2-18): a payload that IS a hook tool call but names no tool. With an explicit --format
+  // that is a wrong shape guess, not a harness hiccup: warn about it, and deny it outright for
+  // the formats that do not read stdout (an empty allow would pass silently).
+  if (payload !== undefined && payload.unknownTool === true) {
+    const explicit = format !== "auto";
+    log(explicit ? "warn" : "info", `payload names no tool (--format ${format})`);
+    if (explicit && GATE_FORMAT_TABLE[format].document === "none" && opts.failOpen !== true) {
+      return deny(
+        new GateDeny(
+          "ERR_INVALID_INPUT",
+          `payload from --format ${format} names no tool; check the hook wiring`,
+        ),
+      );
+    }
+    return allow("payload carries no tool name");
+  }
   // No tool name at all: not a PreToolUse payload we understand. Nothing to judge → allow
   // (a hook wired to the wrong event must not brick the editor); logged at info.
   if (payload === undefined) {
@@ -1847,7 +892,7 @@ export async function runGate(
   const extracted = extractTargets(payload);
   toolClass = extracted.cls;
   if (extracted.cls === "other") {
-    if (opts.trackReads === true) await trackRead(payload, opts, log);
+    if (opts.trackReads === true && opts.dryRun !== true) await trackRead(payload, opts, log);
     return allow(`tool ${payload.toolName} is not a write/shell tool`);
   }
   if (extracted.cls === "shell" && opts.noShellScan === true) {
@@ -1866,13 +911,28 @@ export async function runGate(
   const targets = extracted.targets;
   // A shell command with no write target may still hit a command / coordination / git rule
   // (v2.6), so it needs the profile; a write tool with none was handled above.
-  const command = extracted.cls === "shell" ? commandString(payload.input) : undefined;
-  if (targets.length === 0 && command === undefined && !extracted.undetermined)
+  // 4.0 (A2-9/A2-25): prefer the command the payload extractor resolved - argv elements quoted,
+  // a `run_task` id through `.vscode/tasks.json`, a tasks.json write - over the raw input.
+  const command =
+    extracted.command ??
+    (extracted.cls === "shell"
+      ? commandString(payload.input, {
+          ...(payload.commandCwd === undefined ? {} : { cwd: payload.commandCwd }),
+        })
+      : undefined);
+  // A `noTarget` write (nothing on disk to judge) must still reach the journal, so it continues
+  // to the profile instead of being allowed here.
+  if (
+    targets.length === 0 &&
+    command === undefined &&
+    !extracted.undetermined &&
+    extracted.noTarget !== true
+  )
     return allow(`tool ${payload.toolName} writes nothing recognisable`);
   const agentId = `${payload.harness ?? (format === "auto" ? "unknown" : format)}:${payload.sessionId ?? "unknown"}`;
 
   /** Set once the main root and its profile are known: what the decision journal needs. */
-  let rec: { root: string; profile: GateProfile; source: string } | undefined;
+  let rec: { root: string; profile: GateProfile; source: string; digest?: string } | undefined;
   /** Profile file of the root that produced the blocking finding, when not the main one. */
   let decidingProfile: string | undefined;
   const judgedPaths: string[] = [];
@@ -1885,6 +945,12 @@ export async function runGate(
   let shadowOf: GateResult | undefined;
   /** Id of the v2.6 rule that decided (enforced or shadowed), for the journal's `rule` field. */
   let ruleOf: string | undefined;
+  /**
+   * 4.0: a RELAXABLE command verdict is remembered here instead of being returned at once, so the
+   * hard whole-tree / self-protection checks on the targets are judged first (3.0 returned the
+   * command verdict before them, which let a relaxable code shadow a hard one).
+   */
+  let pendingRuleVerdict: RuleVerdict | undefined;
   /** 2.7: denies let through as warnings (`mode: "warn"`, an override, or `outside`). */
   const warnings: string[] = [];
   let relaxedKind: "warn" | "override" | undefined;
@@ -1892,7 +958,9 @@ export async function runGate(
   const overrideReason = findOverrideReason(payload.input, command);
   /** True when `d` is let through (and remembered as a warning); hard codes and asks never are. */
   const relax = (d: GateDeny, p: GateProfile | undefined = rec?.profile): boolean => {
-    if (p === undefined || d.ask || isHardCode(p.hard, d.code)) return false;
+    // `isSelfHardCode` (S-1410): the built-in set is hard in EVERY mode, whatever `hard` lists.
+    if (p === undefined || d.ask || isHardCode(p.hard, d.code) || isSelfHardCode(d.code))
+      return false;
     let kind: "warn" | "override";
     if (p.override && overrideReason !== undefined) kind = "override";
     else if (p.mode === "warn") kind = "warn";
@@ -1910,7 +978,7 @@ export async function runGate(
     return true;
   };
   const recorded = async (r: GateResult): Promise<GateResult> => {
-    if (rec === undefined) return r;
+    if (rec === undefined || opts.dryRun === true) return r;
     // Relaxed decisions (warn / override) are always journaled: they are the audit trail D-40
     // promised. Plain allow/deny lines need `record` or `shadow`.
     const relaxedHere = r.decision === "allow" && relaxedKind !== undefined;
@@ -1934,14 +1002,25 @@ export async function runGate(
           : {}),
         ...(judged.reason === undefined ? {} : { reason: judged.reason }),
         paths: [...new Set(judgedPaths)],
-        profile: rec.source,
+        // 4.0: a write-named tool with nothing on disk to judge is allowed and marked as such.
+        ...(extracted.noTarget === true ? { no_target: true as const } : {}),
+        // 4.0 (S-1414): the decision names the POLICY, not a machine path.
+        profile: relProfile(rec.source, rec.root),
+        ...(rec.digest === undefined ? {} : { policy_digest: rec.digest }),
+        ...(payload.harness === undefined ? {} : { harness: payload.harness }),
+        ...(payload.sessionId === undefined ? {} : { session: payload.sessionId }),
         ...(decidingProfile !== undefined && decidingProfile !== rec.source
-          ? { profile_decided: decidingProfile }
+          ? { profile_decided: relProfile(decidingProfile, rec.root) }
           : {}),
         ms: Math.round(judged.durationMs * 10) / 10,
         ...(rec.profile.shadow ? { shadow: true as const } : {}),
-        // Shadow records carry the command so `guard-parity.mjs --replay` can diff it (S-1216).
-        ...((rec.profile.shadow || relaxedAllow) && command !== undefined ? { command } : {}),
+        // Shadow records carry the command so `guard-parity.mjs --replay` can diff it (S-1216);
+        // 4.0 keeps it (redacted) on every non-allow line, because "what exactly was refused" is
+        // the first question asked of a deny and the harness log only keeps the message.
+        ...(command !== undefined &&
+        (rec.profile.shadow || relaxedAllow || judged.decision !== "allow")
+          ? { command }
+          : {}),
         ...(ruleOf !== undefined &&
         (judged.code === ruleOf || (relaxedAllow && relaxedCode === ruleOf))
           ? { rule: ruleOf }
@@ -1981,6 +1060,12 @@ export async function runGate(
     // Relative targets are relative to where the agent runs (the payload cwd), even after the
     // root is discovered above it.
     const cwdReal = rootReal;
+    // 4.0 (contract 3): SHELL operands resolve against the directory the tool INPUT names
+    // (`commandCwd`); a file tool keeps resolving against the payload cwd.
+    const operandCwd =
+      extracted.cls === "shell" && payload.commandCwd !== undefined
+        ? path.resolve(cwdReal, payload.commandCwd)
+        : cwdReal;
     if (opts.noRootDiscovery !== true) {
       const discovered = await discoverRoot(rootReal, opts.home);
       if (discovered !== rootReal) {
@@ -1989,25 +1074,41 @@ export async function runGate(
       }
     }
     rootUsed = rootReal;
-    const profiles = new Map<string, { profile: GateProfile; source: string }>();
-    const loadFor = async (root: string): Promise<{ profile: GateProfile; source: string }> => {
+    const profiles = new Map<string, { profile: GateProfile; source: string; digest?: string }>();
+    const loadFor = async (
+      root: string,
+    ): Promise<{ profile: GateProfile; source: string; digest?: string }> => {
       const hit = profiles.get(root);
       if (hit !== undefined) return hit;
-      const loaded = await loadGateProfileForRoot(root, opts);
-      if (loaded.unknownKeys !== undefined) {
-        log(
-          "warn",
-          `${loaded.source}: ignoring unknown key(s) ${loaded.unknownKeys.join(", ")} (written for a newer axiom?)`,
-        );
-      }
+      // ONE resolver for every consumer of the policy (4.0, S-1407).
+      const policy = await resolvePolicy(root, {
+        ...(opts.profilePath === undefined ? {} : { profilePath: opts.profilePath }),
+        ...(opts.home === undefined ? {} : { home: opts.home }),
+      });
+      for (const w of policy.warnings) log("warn", `${policy.source}: ${w}`);
+      const loaded = {
+        profile: policy.gate,
+        source: policy.source,
+        digest: policy.policyDigest,
+      };
       log("debug", `root=${root} profile=${loaded.source}`);
       profiles.set(root, loaded);
       return loaded;
     };
     const main = await loadFor(rootReal);
     const profile = main.profile;
-    rec = { root: rootReal, profile, source: main.source };
+    rec = {
+      root: rootReal,
+      profile,
+      source: main.source,
+      ...(main.digest === undefined ? {} : { digest: main.digest }),
+    };
     log("debug", `class=${extracted.cls} targets=${targets.length}`);
+    // 4.0: nothing on disk to judge (`noTarget`): allow it here, where the profile - and with it
+    // the decision journal - is known, so the call leaves a trace instead of vanishing.
+    if (extracted.noTarget === true) {
+      return recorded(allow(`tool ${payload.toolName} writes nothing recognisable`));
+    }
     if (extracted.undetermined) {
       // Write-class tool, target unknown (D-18: unknown → deny with reason) — judged after the
       // profile loads so warn mode / an override relax it like any other deny (3.0).
@@ -2020,12 +1121,37 @@ export async function runGate(
     }
     if (command !== undefined) {
       const found = await runCommandRules(command, profile, rootReal, opts.home);
+      // 4.0 (contract 4): a verdict carrying `advisory: true` never blocks. The reason is attached
+      // as a warning; with `oncePerSession` it is shown once per (root, session, rule), claimed
+      // through the same hint file steer hints use (`D-53`: `house.typecheckUnqueued`).
+      const blocking: RuleVerdict[] = [];
+      for (const x of found) {
+        if (x.advisory !== true) {
+          blocking.push(x);
+          continue;
+        }
+        const once =
+          x.oncePerSession === true &&
+          !(await claimSessionHint(rootReal, `${payload.sessionId ?? "no-session"}:${x.id}`));
+        if (once) continue;
+        const msg = `AXIOM GATE ADVISE ${x.id}: ${x.reason}${x.fix === undefined ? "" : ` — fix: ${x.fix}`}`;
+        warnings.push(msg);
+        if (RANK.warn <= RANK[level]) stderr.push(msg);
+      }
       // A hard verdict anywhere wins over an earlier relaxable one (3.0: hard by code, never
       // by evaluation order).
-      const v = found.find((x) => isHardCode(profile.hard, x.id)) ?? found[0];
+      const v = blocking.find((x) => isHardCode(profile.hard, x.id)) ?? blocking[0];
       if (v !== undefined) {
-        const r = await ruleVerdict(v);
-        if (r !== undefined) return r;
+        // 4.0: a RELAXABLE command verdict no longer short-circuits the hard target checks
+        // (self-protection, whole-tree discard): it is remembered and the targets are judged
+        // first, so `git -C . checkout -- .axiom/axiom.json` keeps answering the hard code. The
+        // verdict is still returned when nothing hard comes out of them, which is the 3.0 order.
+        if (isHardCode(profile.hard, v.id)) {
+          const r = await ruleVerdict(v);
+          if (r !== undefined) return r;
+        } else {
+          pendingRuleVerdict = v;
+        }
       }
     }
     /** Targets grouped by the root they are judged against (the main root, or a sibling worktree). */
@@ -2060,18 +1186,35 @@ export async function runGate(
         continue;
       }
       try {
-        add(rootReal, await resolveGateTarget(rootReal, t, cwdReal));
+        add(rootReal, await resolveGateTarget(rootReal, t, operandCwd));
       } catch (err) {
         if (err instanceof GateDeny && err.code === "ERR_CONTAINMENT") {
-          const wt = await sameRepoWorktreeRoot(rootReal, t.rawPath, cwdReal);
+          const wt = await sameRepoWorktreeRoot(rootReal, t.rawPath, operandCwd);
           if (wt !== undefined) {
             log("debug", `target ${JSON.stringify(t.rawPath)} judged in worktree ${wt}`);
-            add(wt, await resolveGateTarget(wt, t, cwdReal));
+            add(wt, await resolveGateTarget(wt, t, operandCwd));
             continue;
           }
+          const supplied = t.rawPath.replace(/\\/g, "/");
+          const abs = path.isAbsolute(supplied) ? supplied : path.resolve(operandCwd, supplied);
+          // S-1410: a recursive delete that would take the home directory, the repository root,
+          // an ancestor or `.git` with it is hard in every mode, `outside` included.
+          const tree = selfTreeDeleteDeny(abs, rootReal, opts.home, t.recursive);
+          if (tree !== undefined) {
+            if (relax(tree)) continue;
+            throw tree;
+          }
+          // S-1410: `outside: allow|warn` never covers AXIOM's own home state (EN-3/A3-1).
+          const selfDeny = selfOutsideDeny(abs, opts.home);
+          if (selfDeny !== undefined) {
+            if (selfDeny.ask === true) {
+              pendingAsk ??= selfDeny;
+              continue;
+            }
+            if (relax(selfDeny)) continue;
+            throw selfDeny;
+          }
           if (profile.outside !== "deny") {
-            const supplied = t.rawPath.replace(/\\/g, "/");
-            const abs = path.isAbsolute(supplied) ? supplied : path.resolve(cwdReal, supplied);
             if (profile.outside === "warn" || isSystemPath(abs)) {
               const msg = `AXIOM GATE WARN ERR_CONTAINMENT: ${abs} is outside ${rootReal}${isSystemPath(abs) ? " (operating-system directory)" : ""} — allowed (outside: ${profile.outside})`;
               warnings.push(msg);
@@ -2101,17 +1244,44 @@ export async function runGate(
       const loadedP = await loadFor(root);
       const p = loadedP.profile;
       const steer = await runSteerRequire(resolved, p);
-      const found = [...(await gatePredicateDenies(resolved, p)), ...(steer ? [steer] : [])];
+      // S-1410: the built-in set is judged first and independently of this profile.
+      const selfDenies = selfProtectionDenies(resolved, root, opts.home);
+      const found = [
+        ...selfDenies.hard,
+        ...(await gatePredicateDenies(resolved, p)),
+        ...(steer ? [steer] : []),
+      ];
       // A hard code anywhere wins over earlier relaxable findings.
       const blocking =
-        found.find((d) => isHardCode(p.hard, d.code)) ?? found.find((d) => !relax(d, p));
+        found.find((d) => isSelfHardCode(d.code) || isHardCode(p.hard, d.code)) ??
+        // 4.0: with a relaxable command verdict pending, a relaxable target finding does not
+        // decide — that verdict is returned after the loop (the 3.0 answer), so only a HARD
+        // finding can win over it.
+        (pendingRuleVerdict === undefined ? found.find((d) => !relax(d, p)) : undefined);
       if (blocking !== undefined) {
         if (loadedP.source !== main.source) decidingProfile = loadedP.source;
-        await noteDeniedCreate(rootReal, extracted.cls, payload.toolName, resolved, root, profile);
+        await noteDeniedCreate(
+          rootReal,
+          extracted.cls,
+          payload.toolName,
+          resolved,
+          root,
+          profile,
+          opts.dryRun === true,
+        );
         return recorded(deny(blocking));
       }
-      pendingAsk ??= await runAskGlobs(resolved, p);
+      pendingAsk ??= selfDenies.ask[0] ?? (await runAskGlobs(resolved, p));
       n += resolved.length;
+    }
+    // 4.0: the relaxable command verdict remembered above is the 3.0 answer when no HARD target
+    // finding won (a hard one returned inside the loop). Shadow mode / warn / override relax it
+    // here exactly as they would have at the command block.
+    if (pendingRuleVerdict !== undefined) {
+      const pending = pendingRuleVerdict;
+      pendingRuleVerdict = undefined;
+      const r = await ruleVerdict(pending);
+      if (r !== undefined) return r;
     }
     const sessionTargets = toSessionTargets(groups.get(rootReal) ?? [], payload.toolName);
     if (profile.sessions !== undefined && extracted.cls === "write") {
@@ -2135,6 +1305,7 @@ export async function runGate(
             groups.get(rootReal) ?? [],
             rootReal,
             profile,
+            opts.dryRun === true,
           );
         }
         if (r !== undefined) return r;
@@ -2142,7 +1313,8 @@ export async function runGate(
     }
     // Every deny passed: an `ask` glob hands the decision to the human (deny on non-ask formats).
     if (pendingAsk !== undefined) return recorded(deny(pendingAsk));
-    if (profile.undo && outsideAbs.length > 0) {
+    const live = opts.dryRun !== true;
+    if (live && profile.undo && outsideAbs.length > 0) {
       await captureOutsideUndo(rootReal, {
         ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
         agentId,
@@ -2150,7 +1322,7 @@ export async function runGate(
         absPaths: outsideAbs,
       });
     }
-    if (sessionTargets.length > 0) {
+    if (live && sessionTargets.length > 0) {
       // Allowed: capture the pre-image for `axiom undo` and remember who is writing what.
       if (profile.undo) {
         await captureUndo(rootReal, {
@@ -2159,6 +1331,24 @@ export async function runGate(
           tool: payload.toolName,
           targets: sessionTargets,
         });
+        // S-1418: an allowed RECURSIVE delete (or a whole-tree git verb) snapshots the tree it is
+        // about to remove. Bounded: over `maxFiles` / `maxBytes` the rest is recorded, not captured,
+        // and `undoSession` reports it as skipped instead of silently restoring nothing.
+        const treeDirs = (groups.get(rootReal) ?? [])
+          .filter(
+            (r) =>
+              r.target.op === "delete" &&
+              (r.target.recursive === true || r.target.wholeTree === true),
+          )
+          .map((r) => r.relPath);
+        if (treeDirs.length > 0) {
+          await captureTreeUndo(rootReal, {
+            ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+            agentId,
+            tool: payload.toolName,
+            relDirs: treeDirs,
+          });
+        }
       }
       if (profile.sessions !== undefined) {
         await recordSessionWrite({
@@ -2172,6 +1362,7 @@ export async function runGate(
     }
     let hint: string | undefined;
     if (
+      live &&
       extracted.cls === "write" &&
       profile.steer !== "off" &&
       payload.sessionId !== undefined &&
@@ -2250,6 +1441,7 @@ export async function gateMain(
     "no-shell-scan"?: boolean;
     "no-root-discovery"?: boolean;
     "track-reads"?: boolean;
+    "dry-run"?: boolean;
     "deny-exit"?: string;
     format?: string;
     "log-level"?: string;
@@ -2267,6 +1459,7 @@ export async function gateMain(
         "no-shell-scan": { type: "boolean" },
         "no-root-discovery": { type: "boolean" },
         "track-reads": { type: "boolean" },
+        "dry-run": { type: "boolean" },
         "deny-exit": { type: "string" },
         format: { type: "string" },
         "log-level": { type: "string" },
@@ -2299,8 +1492,12 @@ export async function gateMain(
   if (values["no-shell-scan"] === true) opts.noShellScan = true;
   if (values["no-root-discovery"] === true) opts.noRootDiscovery = true;
   if (values["track-reads"] === true) opts.trackReads = true;
+  // DX-18: a probe (doctor, try, a harness self-test) must not append to the decision journal.
+  // Contract §6 says the caller passes `dryRun`; this is the flag that does it.
+  if (values["dry-run"] === true) opts.dryRun = true;
   if (io.cwdFallback !== undefined) opts.cwdFallback = io.cwdFallback;
   if (io.home !== undefined) opts.home = io.home;
+  if (read.bytes !== undefined) opts.stdinBytes = read.bytes;
   if (read.tooLarge) {
     // An oversize payload IS an agent action (a huge write): never fail open on it unless the
     // operator asked for --fail-open.

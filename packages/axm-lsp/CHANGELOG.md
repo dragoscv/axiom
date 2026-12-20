@@ -1,5 +1,12 @@
 # @codai/axiom-axm-lsp
 
+## 4.0.0
+
+### Patch Changes
+
+- Updated dependencies [de2c897]
+  - @codai/axiom-axm@4.0.0
+
 ## 3.0.0
 
 ### Major Changes

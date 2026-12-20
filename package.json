@@ -22,15 +22,19 @@
     "format": "biome format --write .",
     "typecheck": "pnpm -r --filter \"@codai/axiom-*\" --filter \"!@codai/axiom-site\" run typecheck",
     "guards": "node scripts/run-guards.mjs",
+    "check:site-a11y": "node scripts/site-a11y.mjs",
+    "check:site-a11y:check": "node scripts/site-a11y.mjs --check-only",
     "changeset": "changeset",
     "version-packages": "changeset version && node scripts/sync-release-versions.mjs",
     "release": "pnpm build && pnpm guards && changeset publish"
   },
   "devDependencies": {
+    "@axe-core/playwright": "catalog:",
     "@biomejs/biome": "catalog:",
     "@changesets/cli": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "playwright": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

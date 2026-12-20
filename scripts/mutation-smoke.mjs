@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Mutation smoke (D-38, replaces Stryker S-110 while @stryker-mutator/vitest-runner is not
- * Vitest-5 aware). A fixed catalog of 32 mutants on the security decisions of the write gate:
+ * Vitest-5 aware). A fixed catalog of 49 mutants on the security decisions of the write gate:
  * each mutant flips exactly one decision, the owning package's tests run, and the mutant must
  * be KILLED (tests fail). A survivor means that decision is untested — the run exits 1.
  *
@@ -101,9 +101,10 @@ export const MUTANTS = [
     id: "jcs-lone-surrogate",
     file: "packages/canon/src/jcs.ts",
     pkg: "packages/canon",
-    find: 'if (c >= 0xdc00 && c <= 0xdfff) throw new CanonicalizeError("lone low surrogate");',
-    replace: "",
-    why: "a lone low surrogate must not canonicalize (RFC 8785 requires valid UTF-16)",
+    find: "  if (at >= 0) throw new CanonicalizeError(`lone surrogate at index ${at}`);",
+    replace:
+      "  if (false && at >= 0) throw new CanonicalizeError(`lone surrogate at index ${at}`);",
+    why: "a lone surrogate must not canonicalize (RFC 8785 requires valid UTF-16)",
   },
   {
     id: "jcs-key-order",
@@ -141,8 +142,8 @@ export const MUTANTS = [
     id: "gate-hard-ignored",
     file: "packages/mcp/src/gate.ts",
     pkg: "packages/mcp",
-    find: "    if (p === undefined || d.ask || isHardCode(p.hard, d.code)) return false;",
-    replace: "    if (p === undefined || d.ask) return false;",
+    find: "    if (p === undefined || d.ask || isHardCode(p.hard, d.code) || isSelfHardCode(d.code))",
+    replace: "    if (p === undefined || d.ask || isSelfHardCode(d.code))",
     why: "a hard code must deny even in warn mode and with an agent override",
   },
   {
@@ -189,9 +190,10 @@ export const MUTANTS = [
     id: "journal-backup-containment",
     file: "packages/apply/src/apply.ts",
     pkg: "packages/apply",
-    find: "if (step.backup !== undefined && step.backup !== `${prefix}${step.path}`) {",
-    replace: "if (false && step.backup !== undefined && step.backup !== `${prefix}${step.path}`) {",
-    why: "a planted journal whose backup points outside its own backup set is ERR_JOURNAL_CORRUPT",
+    find: "      if (step.backup !== undefined && step.backup !== backupRelOf(j.manifestDigest, step.path)) {",
+    replace:
+      "      if (false && step.backup !== undefined && step.backup !== backupRelOf(j.manifestDigest, step.path)) {",
+    why: "a planted journal whose backup points outside its own backup set is ERR_CONTAINMENT",
   },
   {
     id: "reserved-dir-case",
@@ -254,8 +256,8 @@ export const MUTANTS = [
     id: "gate-hard-first",
     file: "packages/mcp/src/gate.ts",
     pkg: "packages/mcp",
-    find: "const v = found.find((x) => isHardCode(profile.hard, x.id)) ?? found[0];",
-    replace: "const v = found[0];",
+    find: "const v = blocking.find((x) => isHardCode(profile.hard, x.id)) ?? blocking[0];",
+    replace: "const v = blocking[0];",
     why: "when several rules match, the hard one decides the verdict",
   },
   {
@@ -268,8 +270,8 @@ export const MUTANTS = [
   },
   {
     id: "daemon-mac-skip",
-    file: "packages/mcp/src/daemon-client.ts",
     pkg: "packages/mcp",
+    file: "packages/mcp/src/daemon-client.ts",
     find: "if (exit < 0 || !verifyDaemonMac(key, nonce, exit, out, mac)) {",
     replace: "if (exit < 0) {",
     why: "a daemon verdict without a valid x-axiom-mac must not be trusted",
@@ -281,6 +283,148 @@ export const MUTANTS = [
     find: "const actual = sha256Hex(bytes);\n  if (actual !== hex) {",
     replace: "const actual = sha256Hex(bytes);\n  if (false && actual !== hex) {",
     why: "a poisoned CAS entry under a pinned ref digest is ERR_DIGEST_MISMATCH",
+  },
+  // --- 4.0: decision-journal hash chain (S-1414, D-36) -----------------------------------------
+  {
+    id: "chain-seq-off-by-one",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "    line.seq = tail.seq + 1;",
+    replace: "    line.seq = tail.seq;",
+    why: "each appended line takes the next 1-based seq (lines.map(seq) must be [1,2,3])",
+  },
+  {
+    id: "chain-prev-not-hash",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "    line.prev = tail.hash;",
+    replace: '    line.prev = "";',
+    why: "a line links to sha256 of the PREVIOUS line's bytes, not to nothing",
+  },
+  {
+    id: "chain-head-seq",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "seq: tail.seq + 1, hash: lineHash(text) });",
+    replace: "seq: tail.seq, hash: lineHash(text) });",
+    why: "the head records the NEW line's seq, so an O(1) append links to the right tail",
+  },
+  {
+    id: "chain-unknown-sentinel",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  if (tail === undefined) line.prev = DECISIONS_UNKNOWN_PREV;",
+    replace: "  if (tail === undefined) line.prev = EMPTY_HASH;",
+    why: "a line written without the lock is the documented `unknown` gap, not a forged anchor",
+  },
+  {
+    id: "chain-pruned-sentinel",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "      if (got === undefined || got === DECISIONS_UNKNOWN_PREV || got === DECISIONS_PRUNED_PREV) {",
+    replace: "      if (got === undefined || got === DECISIONS_UNKNOWN_PREV) {",
+    why: "a `pruned` anchor after retention is a gap, never a broken chain",
+  },
+  {
+    id: "chain-break-vs-gap",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: '        else breaks.push({ file: f.name, seq: i + 1, reason: "prev-mismatch" });',
+    replace: "        else gaps++;",
+    why: "a real prev mismatch is a BREAK (verifyDecisions.ok false), not a tolerated gap",
+  },
+  {
+    id: "chain-rechain-anchor",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  let prev = DECISIONS_PRUNED_PREV;",
+    replace: "  let prev = EMPTY_HASH;",
+    why: "retention re-links the first surviving line at the `pruned` sentinel (a reported gap)",
+  },
+  {
+    id: "chain-rechain-seq",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "    const text = JSON.stringify({ ...head, seq: i + 1, prev });",
+    replace: "    const text = JSON.stringify({ ...head, seq: i, prev });",
+    why: "a re-linked chain restarts seq at 1, so the surviving lines number 1,2,...",
+  },
+  // --- 4.0: journal redaction (S-1316, D-45) ----------------------------------------------------
+  {
+    id: "redact-command",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  if (out.command !== undefined) out.command = redactText(out.command);",
+    replace: "  if (false && out.command !== undefined) out.command = redactText(out.command);",
+    why: "the journaled shell command is redacted before it is written to disk",
+  },
+  {
+    id: "redact-reason",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  if (out.reason !== undefined) out.reason = redactText(out.reason);",
+    replace: "  if (false && out.reason !== undefined) out.reason = redactText(out.reason);",
+    why: "a deny reason that quotes a secret is redacted before it is written",
+  },
+  {
+    id: "redact-override-reason",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  if (out.override_reason !== undefined) out.override_reason = redactText(out.override_reason);",
+    replace:
+      "  if (false && out.override_reason !== undefined) out.override_reason = redactText(out.override_reason);",
+    why: "an override reason that quotes a secret is redacted before it is written",
+  },
+  {
+    id: "redact-subject",
+    file: "packages/mcp/src/decisions.ts",
+    pkg: "packages/mcp",
+    find: "  return sha256Hex(subject).slice(0, 16);",
+    replace: "  return subject;",
+    why: "principal.subject is sha256(username)[:16], not the raw OS user",
+  },
+  // --- 4.0: built-in self-protection hard set (D-49 / S-1410) -----------------------------------
+  {
+    id: "self-hard-tree-delete",
+    file: "packages/mcp/src/self-protect.ts",
+    pkg: "packages/mcp",
+    find: '  return code === SELF_PROTECT_CODE || code === SELF_TREE_DELETE_CODE || code === "self.uninstall";',
+    replace: "  return code === SELF_PROTECT_CODE;",
+    why: "self.treeDelete and self.uninstall are in the never-relaxed hard set",
+  },
+  // --- 4.0: the checks policy floor (D-50, A1-6/A2-6) -------------------------------------------
+  {
+    id: "floor-redefine-allowed",
+    file: "packages/checks/src/run.ts",
+    pkg: "packages/checks",
+    find: "    if (existing !== undefined) {",
+    replace: "    if (false) {",
+    why: "a plan check that redefines a profile check is ERR_POLICY_FLOOR, not an override",
+  },
+  {
+    id: "floor-identical-refused",
+    file: "packages/checks/src/run.ts",
+    pkg: "packages/checks",
+    find: "      if (checksIdentical(existing, c)) continue; // identical: the profile's copy already ran",
+    replace: "      if (false) continue; // identical: the profile's copy already ran",
+    why: "a structurally identical plan check is accepted (the profile's copy already ran)",
+  },
+  {
+    id: "floor-guard-external",
+    file: "packages/checks/src/run.ts",
+    pkg: "packages/checks",
+    find: '    if (c.predicate === "guard.external" && profile.facts.allowPlanGuards !== true) {',
+    replace: "    if (false) {",
+    why: "a plan may not add guard.external unless the profile sets facts.allowPlanGuards",
+  },
+  // --- 4.0: $ref-on-wire (MC-17) ---------------------------------------------------------------
+  {
+    id: "wire-reused-ref",
+    file: "packages/mcp/src/jsonschema.ts",
+    pkg: "packages/mcp",
+    find: '    reused: "inline",',
+    replace: '    reused: "ref",',
+    why: "tool input/output schemas inline at reuse: a $ref/$defs on the wire 400s some clients",
   },
 ];
 
@@ -295,6 +439,29 @@ const only = args
 if (args.includes("--list")) {
   for (const m of MUTANTS) console.log(`${m.id.padEnd(24)} ${m.file}  — ${m.why}`);
   process.exit(0);
+}
+
+// Fast pre-check: every anchor must be present and unique in its file. No tests are run, so this
+// catches a stale catalog (a line moved or was reworded) in milliseconds instead of minutes.
+if (args.includes("--check-anchors")) {
+  let bad = 0;
+  for (const m of MUTANTS) {
+    const text = readFileSync(join(ROOT, m.file), "utf8");
+    const at = text.indexOf(m.find);
+    if (at === -1) {
+      console.error(`MISSING     ${m.id}  (${m.file})`);
+      bad++;
+    } else if (text.indexOf(m.find, at + 1) !== -1) {
+      console.error(`NOT-UNIQUE  ${m.id}  (${m.file})`);
+      bad++;
+    }
+  }
+  console.log(
+    bad === 0
+      ? `OK    mutation-smoke: ${MUTANTS.length} anchors present and unique`
+      : `FAIL  mutation-smoke: ${bad} anchor problem(s) in ${MUTANTS.length} mutants`,
+  );
+  process.exit(bad === 0 ? 0 : 1);
 }
 
 const selected = only ? MUTANTS.filter((m) => only.includes(m.id)) : MUTANTS;
@@ -326,6 +493,24 @@ function runTests(pkgDir) {
 }
 
 // Baseline: every package involved must be green unmutated, or "killed" means nothing.
+// The catalog is the contract: a missing `pkg` makes the baseline run tests in `undefined` (which
+// used to crash with ERR_INVALID_ARG_TYPE before any mutation), and a missing `file` would make a
+// mutant silently unkillable. Refuse the whole run instead - the same fail-closed shape as the
+// guards' self-tests.
+for (const m of MUTANTS) {
+  // `replace` may legitimately be "" (a mutation that deletes the matched line); every other field
+  // has to be a non-empty string, or the mutant cannot be located, applied or explained.
+  for (const field of ["pkg", "file", "find", "why"]) {
+    if (typeof m[field] !== "string" || m[field] === "") {
+      console.error(`FAIL  mutation-smoke: mutant ${m.id} has no ${field}`);
+      process.exit(1);
+    }
+  }
+  if (typeof m.replace !== "string") {
+    console.error(`FAIL  mutation-smoke: mutant ${m.id} has no replace`);
+    process.exit(1);
+  }
+}
 const pkgs = [...new Set(selected.map((m) => m.pkg))];
 for (const p of pkgs) {
   if (runTests(p) !== 0) {

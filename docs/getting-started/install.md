@@ -66,7 +66,8 @@ install prompt so the harness never blocks on it.
 > Do **not** put `npx -y @codai/axiom-mcp` in a hook. Measured on Windows with a warm cache,
 > `npx` resolution alone is p50 7.8 s / max 15 s; every harness kills a hook at its timeout
 > (5 s is typical) and then **fails open**, so an `npx` gate is a gate that never runs. Use the
-> global bin (p50 157 ms).
+> global bin (p50 157 ms). Both figures are indicative: your numbers depend on the Node version,
+> disk and antivirus, so measure `axiom setup doctor`'s `gate.latency` check on your own machine.
 
 ## Global bin — required for hooks and comfortable for the CLI
 

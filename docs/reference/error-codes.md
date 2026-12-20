@@ -20,6 +20,21 @@ How a code reaches a caller:
 "Raised by" names the package(s) whose source constructs the code (tests excluded); `mcp`
 re-raises most codes on behalf of the engines and is listed only where it originates one.
 
+### The fix is emitted as a `hint`
+
+The **Fix** column below is not only prose: wherever AXIOM can name the remedy for a code it
+emits that sentence as a `hint`, so a caller can print it without re-deriving it.
+
+| Surface | Where the hint appears |
+|---|---|
+| Doctor check | the check object carries `hint`; the CLI prints it on its own line as `fix: <hint>` |
+| Error envelope | a code with a known remedy carries it as `details.hint` (for example `ERR_EMITTER_UNKNOWN` and `ERR_TEMPLATE_UNKNOWN`, whose hint is the `--emitter` package to load) |
+| Gate | the deny carries the rule `fix` in the deny document and the `AXIOM GATE DENY` stderr line |
+
+The hint is advisory text, never a machine-readable field to branch on: branch on `code` (and on
+rule ids), and treat the `hint` as the human-facing fix. A code with no hint in a given context
+means AXIOM could not name a specific remedy there - the Fix column still describes the usual one.
+
 ## Paths and containment
 
 Validated first by the `RelPath` schema (no I/O), then by `apply`'s containment walk against the

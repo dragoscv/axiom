@@ -15,6 +15,7 @@ import {
   cmdAttest,
   cmdCheck,
   cmdCompile,
+  cmdDemoIncidents,
   cmdDiff,
   cmdDoctor,
   cmdEmitters,
@@ -23,7 +24,9 @@ import {
   cmdGc,
   cmdImportGuard,
   cmdInit,
+  cmdJournalSessions,
   cmdKeygen,
+  cmdLicenses,
   cmdLog,
   cmdMcp,
   cmdMigrate,
@@ -33,6 +36,9 @@ import {
   cmdRollback,
   cmdSchema,
   cmdServe,
+  cmdSetupOff,
+  cmdSetupOn,
+  cmdSetupRemove,
   cmdSign,
   cmdSnapshot,
   cmdSnapshotDiff,
@@ -40,6 +46,7 @@ import {
   cmdStatus,
   cmdSuggestProfile,
   cmdTrust,
+  cmdTry,
   cmdUndo,
   cmdVerify,
 } from "./cli-main.js";
@@ -454,10 +461,19 @@ export const COMMANDS: readonly CommandDef[] = [
   },
   {
     path: ["journal", "verify"],
-    summary: "verify the journal hash chain (broken -> exit 1, ERR_JOURNAL_CHAIN)",
-    usage: "axiom journal verify --root <dir>",
-    options: [rootRequired],
-    examples: ["axiom journal verify --root ."],
+    summary:
+      "verify a hash chain: the apply journal, or the decision journal with --decisions (broken -> exit 1, ERR_JOURNAL_CHAIN)",
+    usage: "axiom journal verify --root <dir> [--decisions]",
+    options: [
+      rootRequired,
+      {
+        name: "decisions",
+        type: "boolean",
+        description:
+          "verify .axiom/decisions.jsonl and its rotated months instead of the apply journal",
+      },
+    ],
+    examples: ["axiom journal verify --root .", "axiom journal verify --root . --decisions"],
     run: (a) => cmdVerify(["--journal", ...a]),
   },
   {
@@ -649,7 +665,8 @@ export const COMMANDS: readonly CommandDef[] = [
     summary: "wire a repo: MCP entry, hooks, profiles, .gitignore (idempotent)",
     usage:
       `axiom setup init [--root <dir>] [--harness ${HARNESSES}] [--daemon]\n` +
-      "                 [--profile-name <name>] [--force] [--upgrade] [--managed --out <dir>] [--json]",
+      "                 [--profile-name <name>] [--preset starter|strict|shared-clone]\n" +
+      "                 [--user] [--force] [--upgrade] [--managed --out <dir>] [--json]",
     options: [
       rootCwd,
       {
@@ -671,7 +688,19 @@ export const COMMANDS: readonly CommandDef[] = [
         default: "directory name",
         description: "name of .axiom/profiles/<name>.json",
       },
+      {
+        name: "preset",
+        type: "string",
+        arg: "starter|strict|shared-clone",
+        default: "shared-clone",
+        description: "starting posture: core only, or core + shared-clone, or everything",
+      },
       { name: "force", type: "boolean", description: "overwrite existing files" },
+      {
+        name: "user",
+        type: "boolean",
+        description: "wire the home directory: every repository under it is gated",
+      },
       {
         name: "upgrade",
         type: "boolean",
@@ -693,6 +722,8 @@ export const COMMANDS: readonly CommandDef[] = [
     examples: [
       "axiom setup init",
       "axiom setup init --dry-run",
+      "axiom setup init --user",
+      "axiom setup init --preset starter",
       "axiom setup init --harness claude --profile-name web --json",
     ],
     run: (a) => cmdInit(a),
@@ -702,7 +733,7 @@ export const COMMANDS: readonly CommandDef[] = [
     aliases: [["doctor"]],
     summary: "is this machine + root wired correctly? (exit 2 = a check failed)",
     usage:
-      "axiom setup doctor [--root <dir>] [--json]\n" +
+      "axiom setup doctor [--root <dir>] [--json] [--fix]\n" +
       "axiom setup doctor --fleet [--scan <dir>]... [--json]",
     options: [
       rootCwd,
@@ -717,11 +748,18 @@ export const COMMANDS: readonly CommandDef[] = [
         arg: "<dir>",
         description: "with --fleet: directory whose child repos are checked (repeatable)",
       },
+      {
+        name: "fix",
+        type: "boolean",
+        description:
+          "run the allow-listed remedy of every fixable check (`bin`, `hook.bin`) at most once each, then re-check; a fixable check also carries `fixable: true` + `fix` in --json",
+      },
       jsonOpt,
     ],
     examples: [
       "axiom setup doctor",
       "axiom setup doctor --json",
+      "axiom setup doctor --fix",
       "axiom setup doctor --fleet --scan E:\\gh",
     ],
     run: (a) => cmdDoctor(a),
@@ -822,6 +860,42 @@ export const COMMANDS: readonly CommandDef[] = [
     examples: ["axiom setup import-guard guard-tooluse.ps1 -o commands.json"],
     run: (a) => cmdImportGuard(a),
   },
+  {
+    path: ["setup", "off"],
+    summary: "stop the gate running here: strip the AXIOM hook entries (the policy stays)",
+    usage: "axiom setup off [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup off --dry-run", "axiom setup off"],
+    run: (a) => cmdSetupOff(a),
+  },
+  {
+    path: ["setup", "on"],
+    summary: "re-wire a repository turned off (idempotent; the same as setup init --upgrade)",
+    usage: "axiom setup on [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup on"],
+    run: (a) => cmdSetupOn(a),
+  },
+  {
+    path: ["setup", "remove"],
+    summary: "take AXIOM out: hooks, the MCP entry and the policy files (the state stays)",
+    usage: "axiom setup remove [--root <dir>] [--dry-run] [--json]",
+    options: [
+      rootCwd,
+      { name: "dry-run", type: "boolean", description: "print the diff; write nothing" },
+      jsonOpt,
+    ],
+    examples: ["axiom setup remove --dry-run", "axiom setup remove"],
+    run: (a) => cmdSetupRemove(a),
+  },
   // ---- 3.0 journal / audit -----------------------------------------------------------------
   {
     path: ["explain"],
@@ -846,16 +920,24 @@ export const COMMANDS: readonly CommandDef[] = [
     run: (a) => cmdReplay(a),
   },
   {
+    path: ["journal", "sessions"],
+    summary: "undo sessions of a root: one row per (agent, session), oldest first",
+    usage: "axiom journal sessions [--root <dir>] [--json]",
+    options: [rootCwd, jsonOpt],
+    examples: ["axiom journal sessions", "axiom journal sessions --json"],
+    run: (a) => cmdJournalSessions(a),
+  },
+  {
     path: ["report"],
     summary: "self-contained HTML report of gate decisions (no external assets)",
-    usage: "axiom report [--root <dir>] [--days 7] --out <file.html> [--json]",
+    usage: "axiom report [--root <dir>] [--days 7] [--out <file.html>] [--json]",
     options: [
       rootCwd,
       { name: "days", type: "string", arg: "<n>", default: "7", description: "window" },
-      outOpt("HTML file to write", "required"),
+      outOpt("HTML file to write (default: axiom-report.html)"),
       jsonOpt,
     ],
-    examples: ["axiom report --days 30 --out axiom-report.html"],
+    examples: ["axiom report --days 30 --out axiom-report.html", "axiom report --json"],
     run: (a) => cmdReport(a),
   },
   {
@@ -1040,6 +1122,43 @@ export const COMMANDS: readonly CommandDef[] = [
     examples: ["axiom schema Plan"],
     run: (a) => cmdSchema(a),
   },
+  {
+    path: ["licenses"],
+    summary: "AXIOM's own licence and the third-party notices bundled into the build",
+    usage: "axiom licenses [--root <dir>] [--notices <file>] [--json]",
+    options: [
+      rootCwd,
+      {
+        name: "notices",
+        type: "string",
+        arg: "<file>",
+        description: "path to a THIRD_PARTY_NOTICES.md (default: next to the running build)",
+      },
+      jsonOpt,
+    ],
+    examples: ["axiom licenses", "axiom licenses --json"],
+    run: (a) => cmdLicenses(a),
+  },
+  {
+    path: ["demo", "incidents"],
+    summary: "the real field incidents AXIOM was built from, and the rule that catches each",
+    usage: "axiom demo incidents [--id <ID>] [--list] [--json]",
+    options: [
+      { name: "id", type: "string", arg: "<ID>", description: "show one incident by id" },
+      { name: "list", type: "boolean", description: "list the incident ids only" },
+      jsonOpt,
+    ],
+    examples: ["axiom demo incidents", "axiom demo incidents --id OPS-2"],
+    run: (a) => cmdDemoIncidents(a),
+  },
+  {
+    path: ["try"],
+    summary: "run the wired harness hook against canned calls and print each decision",
+    usage: "axiom try [--root <dir>] [--json]",
+    options: [rootCwd, jsonOpt],
+    examples: ["axiom try", "axiom try --json"],
+    run: (a) => cmdTry(a),
+  },
 ];
 
 // ---- resolution ----------------------------------------------------------------------------
@@ -1164,9 +1283,18 @@ export function checkOptions(cmd: CommandDef, argv: readonly string[]): string |
       continue;
     }
     if (opt.type !== "boolean" && !inline) {
-      if (i + 1 >= argv.length)
-        return `option '--${opt.name}' needs a value ${opt.arg ?? ""}`.trim();
-      i++;
+      // `--profile [<name>]`: a bracketed `arg` means the VALUE IS OPTIONAL (DX-2). A bare
+      // `--profile` is legal, and `--profile --json` must leave `--json` to be validated as a
+      // flag of its own instead of being swallowed as the value.
+      const optionalValue = opt.arg?.startsWith("[") === true;
+      const next = argv[i + 1];
+      if (next === undefined) {
+        if (!optionalValue) return `option '--${opt.name}' needs a value ${opt.arg ?? ""}`.trim();
+      } else if (optionalValue && next.startsWith("-")) {
+        // keep `next` for the loop: it may be a flag, a `--`, or a negative-number positional
+      } else {
+        i++;
+      }
     }
   }
   return undefined;
