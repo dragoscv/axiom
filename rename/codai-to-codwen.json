@@ -1,0 +1,61 @@
+{
+  "id": "codai-to-codwen",
+  "brand": {
+    "from": "codai",
+    "to": "Codwen"
+  },
+  "rewrites": [
+    {
+      "from": "codai",
+      "to": "Codwen"
+    }
+  ],
+  "keepPatterns": [
+    "x-codai-",
+    "codai-",
+    "codai.ro",
+    "@codai/",
+    "codai_",
+    "codai/",
+    "CODAI_",
+    "ro.codai",
+    "codai-inference",
+    "Codai-1",
+    "=codai",
+    "\"codai\"",
+    "'codai'"
+  ],
+  "skipPaths": [
+    "CHANGELOG",
+    ".github/workflows/",
+    "docs/adr/",
+    "docs/decisions/",
+    "docs/archive/",
+    "docs/research/",
+    "docs/status/",
+    "docs/legal/",
+    "docs/runbooks/",
+    "plan/",
+    "brand/archive/"
+  ],
+  "recordGlobs": [
+    "**/*.ledger.jsonl",
+    "**/CHANGELOG*",
+    "**/*.jsonl",
+    "**/*.log",
+    "**/*.lock.json",
+    "**/*.eslintcache",
+    "**/*.tsbuildinfo",
+    "**/*.stylelintcache",
+    "**/*.prettiercache"
+  ],
+  "generated": [],
+  "shims": [
+    {
+      "kind": "host",
+      "from": "ai.codai.ro",
+      "to": "ai.codwen.com",
+      "note": "frozen host; 301 to the new brand"
+    }
+  ]
+}

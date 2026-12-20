@@ -1,0 +1,22 @@
+{
+  "offenders": [
+    ".github/skills/add-mcp-tool/SKILL.md::codai",
+    "PLAN.md::codai",
+    "SUPPORT.md::codai",
+    "TRACKER.csv::codai",
+    "docs/AXIOM.md::codai",
+    "docs/README.md::codai",
+    "docs/concepts/trust-model.md::codai",
+    "docs/design/decisions.md::codai",
+    "docs/design/v2-architecture.md::codai",
+    "docs/getting-started/hooks.md::codai",
+    "docs/getting-started/install.md::codai",
+    "docs/guides/signing.md::codai",
+    "docs/integration/codai.md::codai",
+    "docs/reference/mcp-tools.md::codai",
+    "packages/mcp/README.md::codai",
+    "packages/mcp/spec/codai-tools.json::codai",
+    "packages/mcp/src/spec.ts::codai",
+    "packages/mcp/src/tools-spec.test.ts::codai"
+  ]
+}
