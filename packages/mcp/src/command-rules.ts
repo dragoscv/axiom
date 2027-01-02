@@ -371,7 +371,9 @@ function isForcePush(g: GitCall): boolean {
   const forced = opts.some(
     (o) => longOpt(o, "force-with-lease", 3) || longOpt(o, "mirror", 2) || shortHas(o, "f"),
   );
-  return forced || positionals.some((p) => p.startsWith("+"));
+  // `+<refspec>` forces that refspec. A lone `+` names no ref: it is the PowerShell concatenation
+  // operator of an expression around the push (`'x' + (git push origin main) + 'y'`).
+  return forced || positionals.some((p) => p.length > 1 && p.startsWith("+"));
 }
 
 function isPushDelete(g: GitCall): boolean {

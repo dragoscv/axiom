@@ -57,6 +57,7 @@ describe("v3 semantic house rules (shell-lex) close the 2.7.0 bypasses", () => {
     ["git push -fu origin main", "house.forcePush"],
     ["git push origin +main", "house.forcePush"],
     ["git push origin +HEAD:refs/heads/main", "house.forcePush"],
+    ["'pushed: ' + (git push origin +main) + ' ok'", "house.forcePush"],
     ["git push --mirror", "house.forcePush"],
     ["git -C . push --force", "house.forcePush"],
     ["git -c x=y push --force origin main", "house.forcePush"],
@@ -143,6 +144,10 @@ describe("v3 semantic house rules (shell-lex) close the 2.7.0 bypasses", () => {
     "git stash show -p stash@{0}",
     "rg -n 'git push -f' docs",
     "git push origin main # never --force here",
+    // A bare `+` is the PowerShell concatenation operator next to a push, not a forced refspec.
+    "'pushed: ' + (git push origin main) + ' ok'",
+    "$out = 'a' + (git push origin feat/x 2>&1) + 'b'",
+    "'exit=' + $(git push origin main; $LASTEXITCODE) + ' at ' + (Get-Date)",
   ];
 
   it.each(negatives)("%j -> no destructive house rule", (command) => {
